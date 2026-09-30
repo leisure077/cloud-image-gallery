@@ -1,0 +1,18 @@
+package com.leisure.gallery.mapper;
+
+import com.leisure.gallery.model.entity.Picture;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+
+/**
+* @author leisure
+* @description 针对表【picture(图片)】的数据库操作Mapper
+* @createDate 2024-12-11 20:45:51
+* @Entity com.leisure.gallery.model.entity.Picture
+*/
+public interface PictureMapper extends BaseMapper<Picture> {
+
+}
+
+
+
+
