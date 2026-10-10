@@ -31,8 +31,9 @@ public class PictureShardingAlgorithm implements StandardShardingAlgorithm<Long>
     }
 
     @Override
-    public Collection<String> doSharding(Collection<String> collection, RangeShardingValue<Long> rangeShardingValue) {
-        return new ArrayList<>();
+    public Collection<String> doSharding(Collection<String> availableTargetNames, RangeShardingValue<Long> rangeShardingValue) {
+        // spaceId 区间查询可能横跨多个空间，路由到全部实际表，由 SQL 条件过滤
+        return new ArrayList<>(availableTargetNames);
     }
 
     @Override

@@ -24,7 +24,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-//@Component
+@Component
 @Slf4j
 public class DynamicShardingManager {
 
@@ -48,9 +48,10 @@ public class DynamicShardingManager {
      * 获取所有动态表名，包括初始表 picture 和分表 picture_{spaceId}
      */
     private Set<String> fetchAllPictureTableNames() {
-        // 为了测试方便，直接对所有团队空间分表（实际上线改为仅对旗舰版生效）
+        // 与 createSpacePictureTable 的建表条件保持一致，避免 actual-data-nodes 引用不存在的表
         Set<Long> spaceIds = spaceService.lambdaQuery()
                 .eq(Space::getSpaceType, SpaceTypeEnum.TEAM.getValue())
+                .eq(Space::getSpaceLevel, SpaceLevelEnum.FLAGSHIP.getValue())
                 .list()
                 .stream()
                 .map(Space::getId)
