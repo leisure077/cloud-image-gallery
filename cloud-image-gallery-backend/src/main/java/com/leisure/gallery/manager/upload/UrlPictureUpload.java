@@ -12,8 +12,10 @@ import com.leisure.gallery.exception.ThrowUtils;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
+import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.List;
 
@@ -29,20 +31,23 @@ public class UrlPictureUpload extends PictureUploadTemplate {
         // 1. 校验非空
         ThrowUtils.throwIf(StrUtil.isBlank(fileUrl), ErrorCode.PARAMS_ERROR, "文件地址为空");
 
-        // 2. 校验 URL 格式
+        // 2. 校验 URL 格式与协议
+        URL url;
         try {
-            new URL(fileUrl);
+            url = new URL(fileUrl);
         } catch (MalformedURLException e) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件地址格式不正确");
         }
-        // 3. 校验 URL 的协议
-        ThrowUtils.throwIf(!fileUrl.startsWith("http://") && !fileUrl.startsWith("https://"),
+        ThrowUtils.throwIf(!"http".equalsIgnoreCase(url.getProtocol()) && !"https".equalsIgnoreCase(url.getProtocol()),
                 ErrorCode.PARAMS_ERROR, "仅支持 HTTP 或 HTTPS 协议的文件地址"
         );
+        // 3. 校验目标主机，防止 SSRF：禁止访问环回/内网/链路本地/通配/组播地址
+        this.checkUrlHostSafety(url);
         // 4. 发送 HEAD 请求验证文件是否存在
         HttpResponse httpResponse = null;
         try {
             httpResponse = HttpUtil.createRequest(Method.HEAD, fileUrl)
+                    .setFollowRedirects(false)
                     .execute();
             // 未正常返回，无需执行其他判断
             if (httpResponse.getStatus() != HttpStatus.HTTP_OK) {
@@ -73,6 +78,31 @@ public class UrlPictureUpload extends PictureUploadTemplate {
             if (httpResponse != null) {
                 httpResponse.close();
             }
+        }
+    }
+
+    /**
+     * 校验目标主机安全性，防止 SSRF 攻击
+     * 将主机名解析为所有 IP 后逐一检查，拒绝指向内网或保留地址的请求
+     *
+     * @param url 已解析的 URL
+     */
+    private void checkUrlHostSafety(URL url) {
+        String host = url.getHost();
+        ThrowUtils.throwIf(StrUtil.isBlank(host), ErrorCode.PARAMS_ERROR, "文件地址缺少主机名");
+        InetAddress[] addresses;
+        try {
+            addresses = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "无法解析文件地址的主机");
+        }
+        for (InetAddress address : addresses) {
+            boolean unsafe = address.isLoopbackAddress()      // 127.0.0.0/8、::1
+                    || address.isSiteLocalAddress()           // 10/172.16-31/192.168、IPv6 站点本地
+                    || address.isLinkLocalAddress()           // 169.254/16（含云厂商元数据服务）
+                    || address.isAnyLocalAddress()            // 0.0.0.0
+                    || address.isMulticastAddress();
+            ThrowUtils.throwIf(unsafe, ErrorCode.PARAMS_ERROR, "不允许访问内网或保留地址");
         }
     }
 

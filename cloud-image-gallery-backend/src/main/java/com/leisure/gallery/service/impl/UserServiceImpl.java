@@ -23,12 +23,14 @@ import com.leisure.gallery.model.vo.LoginUserVO;
 import com.leisure.gallery.model.vo.UserVO;
 import com.leisure.gallery.service.UserService;
 import com.leisure.gallery.mapper.UserMapper;
+import com.leisure.gallery.utils.SqlSortUtils;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.DigestUtils;
 
@@ -51,6 +53,11 @@ import java.util.stream.Collectors;
 @Slf4j
 public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         implements UserService {
+
+    /**
+     * BCrypt 密码编码器（自动生成随机盐，抗彩虹表与暴力破解）
+     */
+    private static final BCryptPasswordEncoder PASSWORD_ENCODER = new BCryptPasswordEncoder();
 
     /**
      * 用户注册
@@ -109,15 +116,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         if (userPassword.length() < 8) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "用户密码错误");
         }
-        // 2. 对用户传递的密码进行加密
-        String encryptPassword = getEncryptPassword(userPassword);
-        // 3. 查询数据库中的用户是否存在
+        // 2. 查询数据库中的用户是否存在（按账号查询，密码在内存中校验）
         QueryWrapper<User> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("userAccount", userAccount);
-        queryWrapper.eq("userPassword", encryptPassword);
         User user = this.baseMapper.selectOne(queryWrapper);
-        // 不存在，抛异常
-        if (user == null) {
+        // 不存在或密码不匹配，抛异常
+        if (user == null || !matchesAndUpgradePassword(user, userPassword)) {
             log.info("user login failed, userAccount cannot match userPassword");
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "用户不存在或者密码错误");
         }
@@ -130,14 +134,52 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
     }
 
     /**
-     * 获取加密后的密码
+     * 获取加密后的密码（BCrypt，每次生成随机盐）
      *
      * @param userPassword 用户密码
      * @return 加密后的密码
      */
     @Override
     public String getEncryptPassword(String userPassword) {
-        // 加盐，混淆密码
+        return PASSWORD_ENCODER.encode(userPassword);
+    }
+
+    /**
+     * 校验密码，并兼容存量 MD5 密码：
+     * 存量用户（MD5 + 固定盐）登录成功后，透明升级为 BCrypt 存储
+     *
+     * @param user        数据库中的用户
+     * @param rawPassword 用户传入的明文密码
+     * @return 密码是否匹配
+     */
+    private boolean matchesAndUpgradePassword(User user, String rawPassword) {
+        String storedPassword = user.getUserPassword();
+        if (StrUtil.isBlank(storedPassword)) {
+            return false;
+        }
+        if (storedPassword.startsWith("$2")) {
+            // BCrypt 格式
+            return PASSWORD_ENCODER.matches(rawPassword, storedPassword);
+        }
+        // 存量 MD5 密码，校验通过后透明升级
+        if (getLegacyMd5Password(rawPassword).equals(storedPassword)) {
+            User updateUser = new User();
+            updateUser.setId(user.getId());
+            updateUser.setUserPassword(PASSWORD_ENCODER.encode(rawPassword));
+            this.updateById(updateUser);
+            log.info("user password upgraded from legacy MD5 to BCrypt, userId = {}", user.getId());
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 旧版本加密算法（MD5 + 固定盐），仅用于存量用户登录时的兼容校验
+     *
+     * @param userPassword 用户密码
+     * @return 加密后的密码
+     */
+    private String getLegacyMd5Password(String userPassword) {
         final String SALT = "gallery";
         return DigestUtils.md5DigestAsHex((SALT + userPassword).getBytes());
     }
@@ -216,6 +258,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         }
         // 移除登录态
         request.getSession().removeAttribute(UserConstant.USER_LOGIN_STATE);
+        // 同步注销 Sa-Token 空间会话，避免空间权限残留
+        User user = (User) userObj;
+        if (user != null && user.getId() != null) {
+            StpKit.SPACE.logout(user.getId());
+        }
         return true;
     }
 
@@ -237,7 +284,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>
         queryWrapper.like(StrUtil.isNotBlank(userAccount), "userAccount", userAccount);
         queryWrapper.like(StrUtil.isNotBlank(userName), "userName", userName);
         queryWrapper.like(StrUtil.isNotBlank(userProfile), "userProfile", userProfile);
-        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), sortField);
+        // 排序（仅允许白名单字段，防止 SQL 注入）
+        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.USER_SORT_FIELDS);
+        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
         return queryWrapper;
     }
 

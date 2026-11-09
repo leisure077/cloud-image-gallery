@@ -16,10 +16,13 @@ import com.leisure.gallery.exception.ThrowUtils;
 import com.leisure.gallery.manager.auth.SpaceUserAuthManager;
 import com.leisure.gallery.model.dto.space.*;
 import com.leisure.gallery.model.entity.Space;
+import com.leisure.gallery.model.entity.SpaceUser;
 import com.leisure.gallery.model.entity.User;
 import com.leisure.gallery.model.enums.SpaceLevelEnum;
+import com.leisure.gallery.model.enums.SpaceTypeEnum;
 import com.leisure.gallery.model.vo.SpaceVO;
 import com.leisure.gallery.service.SpaceService;
+import com.leisure.gallery.service.SpaceUserService;
 import com.leisure.gallery.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -54,6 +57,9 @@ public class SpaceController {
     private SpaceService spaceService;
 
     @Resource
+    private SpaceUserService spaceUserService;
+
+    @Resource
     private SpaceUserAuthManager spaceUserAuthManager;
 
     @PostMapping("/add")
@@ -72,14 +78,8 @@ public class SpaceController {
         }
         User loginUser = userService.getLoginUser(request);
         Long id = deleteRequest.getId();
-        // 判断是否存在
-        Space oldSpace = spaceService.getById(id);
-        ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
-        // 仅本人或者管理员可删除
-        spaceService.checkSpaceAuth(loginUser, oldSpace);
-        // 操作数据库
-        boolean result = spaceService.removeById(id);
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        // 级联删除空间内的图片记录、团队成员记录与空间本身（事务保证一致性），并异步清理 OSS 文件
+        spaceService.deleteSpaceCascade(id, loginUser);
         return ResultUtils.success(true);
     }
 
@@ -129,7 +129,7 @@ public class SpaceController {
     }
 
     /**
-     * 根据 id 获取空间（封装类）
+     * 根据 id 获取空间（封装类，需登录且具备可见权限）
      */
     @GetMapping("/get/vo")
     public BaseResponse<SpaceVO> getSpaceVOById(long id, HttpServletRequest request) {
@@ -137,12 +137,36 @@ public class SpaceController {
         // 查询数据库
         Space space = spaceService.getById(id);
         ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR);
-        SpaceVO spaceVO = spaceService.getSpaceVO(space, request);
+        // 登录后才能查看空间详情，且仅所有者/管理员/团队空间成员可见
         User loginUser = userService.getLoginUser(request);
+        this.checkSpaceViewPermission(space, loginUser);
+        SpaceVO spaceVO = spaceService.getSpaceVO(space, request);
         List<String> permissionList = spaceUserAuthManager.getPermissionList(space, loginUser);
         spaceVO.setPermissionList(permissionList);
         // 获取封装类
         return ResultUtils.success(spaceVO);
+    }
+
+    /**
+     * 空间详情可见性校验：空间所有者、管理员或团队空间成员
+     */
+    private void checkSpaceViewPermission(Space space, User loginUser) {
+        if (space.getUserId().equals(loginUser.getId())) {
+            return;
+        }
+        if (userService.isAdmin(loginUser)) {
+            return;
+        }
+        if (SpaceTypeEnum.TEAM.getValue() == space.getSpaceType()) {
+            boolean isMember = spaceUserService.lambdaQuery()
+                    .eq(SpaceUser::getSpaceId, space.getId())
+                    .eq(SpaceUser::getUserId, loginUser.getId())
+                    .exists();
+            if (isMember) {
+                return;
+            }
+        }
+        throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间访问权限");
     }
 
     /**
@@ -153,6 +177,8 @@ public class SpaceController {
     public BaseResponse<Page<Space>> listSpaceByPage(@RequestBody SpaceQueryRequest spaceQueryRequest) {
         long current = spaceQueryRequest.getCurrent();
         long size = spaceQueryRequest.getPageSize();
+        // 分页参数保护
+        ThrowUtils.throwIf(size > 50, ErrorCode.PARAMS_ERROR, "每页条数过大");
         // 查询数据库
         Page<Space> spacePage = spaceService.page(new Page<>(current, size),
                 spaceService.getQueryWrapper(spaceQueryRequest));
@@ -160,7 +186,7 @@ public class SpaceController {
     }
 
     /**
-     * 分页获取空间列表（封装类）
+     * 分页获取空间列表（封装类，需登录；非管理员仅可见自己的空间）
      */
     @PostMapping("/list/page/vo")
     public BaseResponse<Page<SpaceVO>> listSpaceVOByPage(@RequestBody SpaceQueryRequest spaceQueryRequest,
@@ -169,6 +195,11 @@ public class SpaceController {
         long size = spaceQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 需登录，且非管理员只能查看自己的空间，防止空间信息被枚举
+        User loginUser = userService.getLoginUser(request);
+        if (!userService.isAdmin(loginUser)) {
+            spaceQueryRequest.setUserId(loginUser.getId());
+        }
         // 查询数据库
         Page<Space> spacePage = spaceService.page(new Page<>(current, size),
                 spaceService.getQueryWrapper(spaceQueryRequest));

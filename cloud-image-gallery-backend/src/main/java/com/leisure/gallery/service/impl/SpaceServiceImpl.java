@@ -12,6 +12,7 @@ import com.leisure.gallery.exception.ThrowUtils;
 import com.leisure.gallery.manager.sharding.DynamicShardingManager;
 import com.leisure.gallery.model.dto.space.SpaceAddRequest;
 import com.leisure.gallery.model.dto.space.SpaceQueryRequest;
+import com.leisure.gallery.model.entity.Picture;
 import com.leisure.gallery.model.entity.Space;
 import com.leisure.gallery.model.entity.SpaceUser;
 import com.leisure.gallery.model.entity.User;
@@ -20,10 +21,13 @@ import com.leisure.gallery.model.enums.SpaceRoleEnum;
 import com.leisure.gallery.model.enums.SpaceTypeEnum;
 import com.leisure.gallery.model.vo.SpaceVO;
 import com.leisure.gallery.model.vo.UserVO;
+import com.leisure.gallery.service.PictureService;
 import com.leisure.gallery.service.SpaceService;
 import com.leisure.gallery.mapper.SpaceMapper;
 import com.leisure.gallery.service.SpaceUserService;
 import com.leisure.gallery.service.UserService;
+import com.leisure.gallery.utils.SqlSortUtils;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -39,6 +43,7 @@ import java.util.stream.Collectors;
  * @description 针对表【space(空间)】的数据库操作Service实现
  * @createDate 2024-12-18 19:53:34
  */
+@Slf4j
 @Service
 public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         implements SpaceService {
@@ -48,6 +53,10 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
 
     @Resource
     private SpaceUserService spaceUserService;
+
+    @Resource
+    @Lazy
+    private PictureService pictureService;
 
     @Resource
     private TransactionTemplate transactionTemplate;
@@ -219,8 +228,9 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         queryWrapper.like(StrUtil.isNotBlank(spaceName), "spaceName", spaceName);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceLevel), "spaceLevel", spaceLevel);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceType), "spaceType", spaceType);
-        // 排序
-        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), sortField);
+        // 排序（仅允许白名单字段，防止 SQL 注入）
+        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.SPACE_SORT_FIELDS);
+        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
         return queryWrapper;
     }
 
@@ -244,6 +254,41 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         // 仅本人或管理员可编辑
         if (!space.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+    }
+
+    @Override
+    public void deleteSpaceCascade(long spaceId, User loginUser) {
+        // 1. 判断是否存在并校验权限
+        Space oldSpace = this.getById(spaceId);
+        ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
+        this.checkSpaceAuth(loginUser, oldSpace);
+        // 2. 先查询空间内的图片，用于事务提交后异步清理 OSS 文件
+        List<Picture> pictureList = pictureService.lambdaQuery()
+                .eq(Picture::getSpaceId, spaceId)
+                .list();
+        // 3. 开启事务，级联删除图片、团队成员记录与空间本身
+        transactionTemplate.execute(status -> {
+            // 删除空间内的图片记录
+            pictureService.lambdaUpdate()
+                    .eq(Picture::getSpaceId, spaceId)
+                    .remove();
+            // 删除团队成员关联记录
+            spaceUserService.lambdaUpdate()
+                    .eq(SpaceUser::getSpaceId, spaceId)
+                    .remove();
+            // 删除空间本身
+            boolean result = this.removeById(spaceId);
+            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "删除空间失败");
+            return true;
+        });
+        // 4. 事务提交后异步清理 OSS 文件，失败不影响主流程
+        for (Picture picture : pictureList) {
+            try {
+                pictureService.clearPictureFile(picture);
+            } catch (Exception e) {
+                log.warn("清理空间图片 OSS 文件失败, pictureId = {}", picture.getId(), e);
+            }
         }
     }
 }

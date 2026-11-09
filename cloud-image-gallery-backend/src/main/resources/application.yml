@@ -6,6 +6,15 @@ server:
     session:
       cookie:
         max-age: 2592000
+# CORS 来源白名单（逗号分隔）。
+# 代码内置默认值 http://localhost:5173（前端开发地址）；
+# 生产环境请在 application-local.yml 或环境变量中覆盖为实际站点域名，例如：
+# app:
+#   cors:
+#     allowed-origins: https://your-domain.com
+app:
+  cors:
+    allowed-origins: http://localhost:5173
 spring:
   application:
     name: cloud-image-gallery-backend

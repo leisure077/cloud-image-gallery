@@ -75,4 +75,13 @@ public interface SpaceService extends IService<Space> {
      * @param space
      */
     void checkSpaceAuth(User loginUser, Space space);
+
+    /**
+     * 级联删除空间：图片记录、团队成员记录、空间本身在同一事务中删除，
+     * 事务提交后异步清理 OSS 文件
+     *
+     * @param spaceId   空间 id
+     * @param loginUser 当前登录用户
+     */
+    void deleteSpaceCascade(long spaceId, User loginUser);
 }

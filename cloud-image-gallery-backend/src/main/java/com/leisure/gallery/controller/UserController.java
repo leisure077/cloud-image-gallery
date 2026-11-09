@@ -108,13 +108,29 @@ public class UserController {
     }
 
     /**
-     * 根据 id 获取包装类
+     * 根据 id 获取包装类（公开接口，脱敏返回）
+     * 注意：不能调用带 @AuthCheck 的 getUserById，内部自调用会导致注解鉴权失效
      */
     @GetMapping("/get/vo")
-    public BaseResponse<UserVO> getUserVOById(long id) {
-        BaseResponse<User> response = getUserById(id);
-        User user = response.getData();
-        return ResultUtils.success(userService.getUserVO(user));
+    public BaseResponse<UserVO> getUserVOById(long id, HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        User user = userService.getById(id);
+        ThrowUtils.throwIf(user == null, ErrorCode.NOT_FOUND_ERROR);
+        UserVO userVO = userService.getUserVO(user);
+        // 非本人且非管理员时，隐藏账号与会员兑换码
+        User loginUser = null;
+        try {
+            loginUser = userService.getLoginUser(request);
+        } catch (BusinessException e) {
+            // 未登录按匿名访问处理
+        }
+        boolean self = loginUser != null && user.getId().equals(loginUser.getId());
+        boolean admin = loginUser != null && userService.isAdmin(loginUser);
+        if (!self && !admin) {
+            userVO.setUserAccount("");
+            userVO.setVipCode("");
+        }
+        return ResultUtils.success(userVO);
     }
 
     /**
@@ -157,6 +173,8 @@ public class UserController {
         ThrowUtils.throwIf(userQueryRequest == null, ErrorCode.PARAMS_ERROR);
         long current = userQueryRequest.getCurrent();
         long pageSize = userQueryRequest.getPageSize();
+        // 分页参数保护，防止一次拉取过多数据
+        ThrowUtils.throwIf(pageSize > 50, ErrorCode.PARAMS_ERROR, "每页条数过大");
         Page<User> userPage = userService.page(new Page<>(current, pageSize),
                 userService.getQueryWrapper(userQueryRequest));
         Page<UserVO> userVOPage = new Page<>(current, pageSize, userPage.getTotal());
