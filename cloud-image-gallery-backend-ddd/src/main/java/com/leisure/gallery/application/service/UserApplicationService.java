@@ -88,6 +88,15 @@ public interface UserApplicationService {
     boolean userLogout(HttpServletRequest request);
 
     /**
+     * 兑换会员
+     *
+     * @param user    当前登录用户
+     * @param vipCode 用户输入的兑换码
+     * @return 是否兑换成功
+     */
+    boolean exchangeVip(User user, String vipCode);
+
+    /**
      * 获取查询条件
      *
      * @param userQueryRequest

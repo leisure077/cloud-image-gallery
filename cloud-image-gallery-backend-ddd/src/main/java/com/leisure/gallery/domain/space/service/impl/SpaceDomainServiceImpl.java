@@ -11,8 +11,8 @@ import com.leisure.gallery.domain.space.valueobject.SpaceLevelEnum;
 import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
-import com.leisure.gallery.infrastructure.mapper.SpaceMapper;
 import com.leisure.gallery.interfaces.dto.space.SpaceQueryRequest;
+import com.leisure.gallery.shared.utils.SqlSortUtils;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
@@ -48,8 +48,9 @@ public class SpaceDomainServiceImpl implements SpaceDomainService {
         queryWrapper.like(StrUtil.isNotBlank(spaceName), "spaceName", spaceName);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceLevel), "spaceLevel", spaceLevel);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceType), "spaceType", spaceType);
-        // 排序
-        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), sortField);
+        // 排序（仅允许白名单字段，防止 SQL 注入）
+        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.SPACE_SORT_FIELDS);
+        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
         return queryWrapper;
     }
 

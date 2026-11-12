@@ -90,13 +90,30 @@ public class UserController {
     }
 
     /**
-     * 根据 id 获取包装类
+     * 根据 id 获取包装类（公开接口，脱敏返回）
+     * 注意：不能调用带 @AuthCheck 的 getUserById，内部自调用会导致注解鉴权失效，
+     * 且会把完整实体（含密码）返回给调用方
      */
     @GetMapping("/get/vo")
-    public BaseResponse<UserVO> getUserVOById(long id) {
-        BaseResponse<User> response = getUserById(id);
-        User user = response.getData();
-        return ResultUtils.success(userApplicationService.getUserVO(user));
+    public BaseResponse<UserVO> getUserVOById(long id, HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        User user = userApplicationService.getUserById(id);
+        ThrowUtils.throwIf(user == null, ErrorCode.NOT_FOUND_ERROR);
+        UserVO userVO = userApplicationService.getUserVO(user);
+        // 非本人且非管理员时，隐藏账号与会员兑换码
+        User loginUser = null;
+        try {
+            loginUser = userApplicationService.getLoginUser(request);
+        } catch (BusinessException e) {
+            // 未登录按匿名访问处理
+        }
+        boolean self = loginUser != null && user.getId().equals(loginUser.getId());
+        boolean admin = loginUser != null && "admin".equals(loginUser.getUserRole());
+        if (!self && !admin) {
+            userVO.setUserAccount("");
+            userVO.setVipCode("");
+        }
+        return ResultUtils.success(userVO);
     }
 
     /**
@@ -136,6 +153,21 @@ public class UserController {
     @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
     public BaseResponse<Page<UserVO>> listUserVOByPage(@RequestBody UserQueryRequest userQueryRequest) {
         ThrowUtils.throwIf(userQueryRequest == null, ErrorCode.PARAMS_ERROR);
+        // 分页参数保护，防止一次拉取过多数据
+        ThrowUtils.throwIf(userQueryRequest.getPageSize() > 50, ErrorCode.PARAMS_ERROR, "每页条数过大");
         return ResultUtils.success(userApplicationService.listUserVOByPage(userQueryRequest));
+    }
+
+    /**
+     * 兑换会员
+     */
+    @PostMapping("/exchange/vip")
+    public BaseResponse<Boolean> exchangeVip(@RequestBody VipExchangeRequest vipExchangeRequest,
+                                             HttpServletRequest httpServletRequest) {
+        ThrowUtils.throwIf(vipExchangeRequest == null, ErrorCode.PARAMS_ERROR);
+        String vipCode = vipExchangeRequest.getVipCode();
+        User loginUser = userApplicationService.getLoginUser(httpServletRequest);
+        boolean result = userApplicationService.exchangeVip(loginUser, vipCode);
+        return ResultUtils.success(result);
     }
 }

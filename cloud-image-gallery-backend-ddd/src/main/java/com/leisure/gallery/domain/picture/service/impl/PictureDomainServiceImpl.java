@@ -10,6 +10,7 @@ import com.leisure.gallery.domain.picture.entity.Picture;
 import com.leisure.gallery.domain.picture.repository.PictureRepository;
 import com.leisure.gallery.domain.picture.service.PictureDomainService;
 import com.leisure.gallery.domain.picture.valueobject.PictureReviewStatusEnum;
+import com.leisure.gallery.domain.space.repository.SpaceRepository;
 import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.infrastructure.api.CosManager;
 import com.leisure.gallery.infrastructure.api.aliyunai.AliYunAiApi;
@@ -27,7 +28,7 @@ import com.leisure.gallery.infrastructure.manager.upload.PictureUploadTemplate;
 import com.leisure.gallery.infrastructure.manager.upload.UrlPictureUpload;
 import com.leisure.gallery.infrastructure.manager.upload.model.dto.file.UploadPictureResult;
 import com.leisure.gallery.domain.space.entity.Space;
-import com.leisure.gallery.application.service.SpaceApplicationService;
+import com.leisure.gallery.shared.utils.SqlSortUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -36,6 +37,7 @@ import org.jsoup.select.Elements;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
@@ -59,7 +61,7 @@ public class PictureDomainServiceImpl
     private PictureRepository pictureRepository;
 
     @Resource
-    private SpaceApplicationService spaceApplicationService;
+    private SpaceRepository spaceRepository;
 
     @Resource
     private FilePictureUpload filePictureUpload;
@@ -83,7 +85,7 @@ public class PictureDomainServiceImpl
         // 校验空间是否存在
         Long spaceId = pictureUploadRequest.getSpaceId();
         if (spaceId != null) {
-            Space space = spaceApplicationService.getById(spaceId);
+            Space space = spaceRepository.getById(spaceId);
             ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
             // 改为使用统一的权限校验
 //            // 校验是否有空间的权限，仅空间管理员才能上传
@@ -98,14 +100,15 @@ public class PictureDomainServiceImpl
                 throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间大小不足");
             }
         }
-        // 判断是新增还是删除
+        // 判断是新增还是更新
         Long pictureId = null;
+        Picture oldPicture = null;
         if (pictureUploadRequest != null) {
             pictureId = pictureUploadRequest.getId();
         }
         // 如果是更新，判断图片是否存在
         if (pictureId != null) {
-            Picture oldPicture = pictureRepository.getById(pictureId);
+            oldPicture = pictureRepository.getById(pictureId);
             ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
             // 改为使用统一的权限校验
 //            // 仅本人或管理员可编辑图片
@@ -172,17 +175,20 @@ public class PictureDomainServiceImpl
         }
         // 开启事务
         Long finalSpaceId = spaceId;
+        Picture finalOldPicture = oldPicture;
         transactionTemplate.execute(status -> {
             // 插入数据
             boolean result = pictureRepository.saveOrUpdate(picture);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
             if (finalSpaceId != null) {
-                // 更新空间的使用额度
-                boolean update = spaceApplicationService.lambdaUpdate()
-                        .eq(Space::getId, finalSpaceId)
-                        .setSql("totalSize = totalSize + " + picture.getPicSize())
-                        .setSql("totalCount = totalCount + 1")
-                        .update();
+                // 更新空间的使用额度：新增时占用新图大小、条数 +1；重传时按差额调整，条数不变
+                long deltaSize = picture.getPicSize();
+                long deltaCount = 1;
+                if (finalOldPicture != null) {
+                    deltaSize = picture.getPicSize() - (finalOldPicture.getPicSize() == null ? 0L : finalOldPicture.getPicSize());
+                    deltaCount = 0;
+                }
+                boolean update = spaceRepository.updateQuota(finalSpaceId, deltaSize, deltaCount);
                 ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
             }
             return picture;
@@ -256,8 +262,9 @@ public class PictureDomainServiceImpl
                 queryWrapper.like("tags", "\"" + tag + "\"");
             }
         }
-        // 排序
-        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), sortField);
+        // 排序（仅允许白名单字段，防止 SQL 注入）
+        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.PICTURE_SORT_FIELDS);
+        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
         return queryWrapper;
     }
 
@@ -313,7 +320,7 @@ public class PictureDomainServiceImpl
         // 校验参数
         String searchText = pictureUploadByBatchRequest.getSearchText();
         Integer count = pictureUploadByBatchRequest.getCount();
-        ThrowUtils.throwIf(count > 30, ErrorCode.PARAMS_ERROR, "最多 30 条");
+        ThrowUtils.throwIf(count == null || count <= 0 || count > 30, ErrorCode.PARAMS_ERROR, "抓取数量必须在 1 ~ 30 之间");
         // 名称前缀默认等于搜索关键词
         String namePrefix = pictureUploadByBatchRequest.getNamePrefix();
         if (StrUtil.isBlank(namePrefix)) {
@@ -402,13 +409,12 @@ public class PictureDomainServiceImpl
             // 操作数据库
             boolean result = pictureRepository.removeById(pictureId);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
-            // 更新空间的使用额度，释放额度
-            boolean update = spaceApplicationService.lambdaUpdate()
-                    .eq(Space::getId, oldPicture.getSpaceId())
-                    .setSql("totalSize = totalSize - " + oldPicture.getPicSize())
-                    .setSql("totalCount = totalCount - 1")
-                    .update();
-            ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+            // 更新空间的使用额度，释放额度（公共图库图片没有 spaceId，跳过额度回补）
+            if (oldPicture.getSpaceId() != null) {
+                boolean update = spaceRepository.updateQuota(oldPicture.getSpaceId(),
+                        -oldPicture.getPicSize(), -1);
+                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+            }
             return true;
         });
         // 异步清理文件
@@ -457,7 +463,7 @@ public class PictureDomainServiceImpl
         ThrowUtils.throwIf(spaceId == null || StrUtil.isBlank(picColor), ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 2. 校验空间权限
-        Space space = spaceApplicationService.getById(spaceId);
+        Space space = spaceRepository.getById(spaceId);
         ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
         if (!space.getUserId().equals(loginUser.getId())) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间访问权限");
@@ -495,6 +501,7 @@ public class PictureDomainServiceImpl
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void editPictureByBatch(PictureEditByBatchRequest pictureEditByBatchRequest, User loginUser) {
         // 1. 获取和校验参数
         List<Long> pictureIdList = pictureEditByBatchRequest.getPictureIdList();
@@ -505,7 +512,7 @@ public class PictureDomainServiceImpl
         ThrowUtils.throwIf(spaceId == null, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 2. 校验空间权限
-        Space space = spaceApplicationService.getById(spaceId);
+        Space space = spaceRepository.getById(spaceId);
         ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
         if (!space.getUserId().equals(loginUser.getId())) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间访问权限");

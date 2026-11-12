@@ -116,6 +116,11 @@ public class UserApplicationServiceImpl implements UserApplicationService {
     }
 
     @Override
+    public boolean exchangeVip(User user, String vipCode) {
+        return userDomainService.exchangeVip(user, vipCode);
+    }
+
+    @Override
     public QueryWrapper<User> getQueryWrapper(UserQueryRequest userQueryRequest) {
         return userDomainService.getQueryWrapper(userQueryRequest);
     }

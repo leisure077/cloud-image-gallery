@@ -11,4 +11,13 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class SpaceRepositoryImpl extends ServiceImpl<SpaceMapper, Space> implements SpaceRepository {
+
+    @Override
+    public boolean updateQuota(long spaceId, long deltaSize, long deltaCount) {
+        return this.lambdaUpdate()
+                .eq(Space::getId, spaceId)
+                .setSql("totalSize = totalSize + " + deltaSize)
+                .setSql("totalCount = totalCount + " + deltaCount)
+                .update();
+    }
 }

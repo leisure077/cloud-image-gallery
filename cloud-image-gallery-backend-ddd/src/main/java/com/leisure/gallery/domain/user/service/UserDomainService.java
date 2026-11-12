@@ -48,6 +48,15 @@ public interface UserDomainService {
     String getEncryptPassword(String userPassword);
 
     /**
+     * 兑换会员：校验兑换码并标记已使用，更新用户会员信息（角色、过期时间、兑换码）
+     *
+     * @param user    当前登录用户
+     * @param vipCode 用户输入的兑换码
+     * @return 是否兑换成功
+     */
+    boolean exchangeVip(User user, String vipCode);
+
+    /**
      * 获取当前登录用户
      *
      * @param request
