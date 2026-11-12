@@ -117,6 +117,8 @@ create table if not exists space_user
     INDEX idx_userId (userId)                       -- 提升按用户查询的性能
 ) comment '空间用户关联' collate = utf8mb4_unicode_ci;
 
-
-
-
+-- 扩展用户表：新增会员功能（与单体版对齐，存量库请改跑 cloud-image-gallery-backend/sql/migrations/20261112_add_user_vip_columns.sql）
+ALTER TABLE user
+    ADD COLUMN vipExpireTime datetime NULL COMMENT '会员过期时间',
+    ADD COLUMN vipCode varchar(128) NULL COMMENT '会员兑换码',
+    ADD COLUMN vipNumber bigint NULL COMMENT '会员编号';
