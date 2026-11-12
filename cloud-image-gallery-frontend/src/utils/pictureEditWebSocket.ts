@@ -2,6 +2,13 @@ export default class PictureEditWebSocket {
   private pictureId: number
   private socket: WebSocket | null
   private eventHandlers: any
+  // 断线重连相关
+  private reconnectAttempts = 0
+  private reconnectTimer: number | null = null
+  private manuallyClosed = false
+  // 重连配置：最多重试次数与基础延迟（指数退避）
+  private static readonly MAX_RECONNECT_ATTEMPTS = 5
+  private static readonly RECONNECT_BASE_DELAY = 1000
 
   constructor(pictureId: number) {
     this.pictureId = pictureId // 当前编辑的图片 ID
@@ -13,11 +20,13 @@ export default class PictureEditWebSocket {
    * 初始化 WebSocket 连接
    */
   connect() {
-    const DEV_BASE_URL = "ws://localhost:8123";
-    // 线上地址
-    // const PROD_BASE_URL = "ws://81.69.229.63";
-    const url = `${DEV_BASE_URL}/api/ws/picture/edit?pictureId=${this.pictureId}`
+    // WebSocket 地址：通过环境变量 VITE_WS_BASE_URL 配置（见 .env.development / .env.production），
+    // 未配置时兜底为本地开发地址
+    const BASE_URL = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:8123'
+    const url = `${BASE_URL}/api/ws/picture/edit?pictureId=${this.pictureId}`
     this.socket = new WebSocket(url)
+    // 标记为自动连接（非手动关闭）
+    this.manuallyClosed = false
 
     // 设置携带 cookie
     this.socket.binaryType = 'blob'
@@ -25,6 +34,8 @@ export default class PictureEditWebSocket {
     // 监听连接成功事件
     this.socket.onopen = () => {
       console.log('WebSocket 连接已建立')
+      // 连接成功后重置重连计数
+      this.reconnectAttempts = 0
       this.triggerEvent('open')
     }
 
@@ -42,6 +53,8 @@ export default class PictureEditWebSocket {
     this.socket.onclose = (event) => {
       console.log('WebSocket 连接已关闭:', event)
       this.triggerEvent('close', event)
+      // 非手动关闭时自动重连（指数退避）
+      this.scheduleReconnect()
     }
 
     // 监听错误事件
@@ -52,9 +65,35 @@ export default class PictureEditWebSocket {
   }
 
   /**
-   * 关闭 WebSocket 连接
+   * 断线自动重连：采用指数退避策略，超过最大次数后停止并通知业务层
+   */
+  private scheduleReconnect() {
+    if (this.manuallyClosed) {
+      return
+    }
+    if (this.reconnectAttempts >= PictureEditWebSocket.MAX_RECONNECT_ATTEMPTS) {
+      console.error('WebSocket 重连失败次数已达上限，停止重连')
+      this.triggerEvent('reconnect_failed')
+      return
+    }
+    const delay = PictureEditWebSocket.RECONNECT_BASE_DELAY * Math.pow(2, this.reconnectAttempts)
+    this.reconnectAttempts++
+    console.log(`将在 ${delay}ms 后进行第 ${this.reconnectAttempts} 次重连`)
+    this.reconnectTimer = window.setTimeout(() => {
+      this.connect()
+    }, delay)
+  }
+
+  /**
+   * 关闭 WebSocket 连接（手动关闭，不再自动重连）
    */
   disconnect() {
+    // 标记手动关闭，并取消未执行的重连任务
+    this.manuallyClosed = true
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     if (this.socket) {
       this.socket.close()
       console.log('WebSocket 连接已手动关闭')

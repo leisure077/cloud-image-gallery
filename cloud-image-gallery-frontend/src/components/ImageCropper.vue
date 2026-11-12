@@ -1,7 +1,7 @@
 <template>
   <a-modal
     class="image-cropper"
-    v-model:visible="visible"
+    v-model:open="visible"
     title="编辑图片"
     :footer="false"
     @cancel="closeModal"
@@ -69,9 +69,12 @@ const isTeamSpace = computed(() => {
 // 获取图片裁切器的引用
 const cropperRef = ref()
 
-// 缩放比例
-const changeScale = (num) => {
+// 缩放比例（sync = true 表示本地操作，需要同步广播给其他用户；收到远程消息时传 false，只应用不再广播，防止消息回环）
+const changeScale = (num, sync = true) => {
   cropperRef.value?.changeScale(num)
+  if (!sync) {
+    return
+  }
   if (num > 0) {
     editAction(PICTURE_EDIT_ACTION_ENUM.ZOOM_IN)
   } else {
@@ -80,15 +83,19 @@ const changeScale = (num) => {
 }
 
 // 向左旋转
-const rotateLeft = () => {
+const rotateLeft = (sync = true) => {
   cropperRef.value.rotateLeft()
-  editAction(PICTURE_EDIT_ACTION_ENUM.ROTATE_LEFT)
+  if (sync) {
+    editAction(PICTURE_EDIT_ACTION_ENUM.ROTATE_LEFT)
+  }
 }
 
 // 向右旋转
-const rotateRight = () => {
+const rotateRight = (sync = true) => {
   cropperRef.value.rotateRight()
-  editAction(PICTURE_EDIT_ACTION_ENUM.ROTATE_RIGHT)
+  if (sync) {
+    editAction(PICTURE_EDIT_ACTION_ENUM.ROTATE_RIGHT)
+  }
 }
 
 // 确认裁切
@@ -214,19 +221,19 @@ const initWebsocket = () => {
   websocket.on(PICTURE_EDIT_MESSAGE_TYPE_ENUM.EDIT_ACTION, (msg) => {
     console.log('收到编辑操作的消息：', msg)
     message.info(msg.message)
-    // 根据收到的编辑操作，执行相应的操作
+    // 根据收到的编辑操作，执行相应的操作（sync = false 只应用，不再广播，防止消息回环）
     switch (msg.editAction) {
       case PICTURE_EDIT_ACTION_ENUM.ROTATE_LEFT:
-        rotateLeft()
+        rotateLeft(false)
         break
       case PICTURE_EDIT_ACTION_ENUM.ROTATE_RIGHT:
-        rotateRight()
+        rotateRight(false)
         break
       case PICTURE_EDIT_ACTION_ENUM.ZOOM_IN:
-        changeScale(1)
+        changeScale(1, false)
         break
       case PICTURE_EDIT_ACTION_ENUM.ZOOM_OUT:
-        changeScale(-1)
+        changeScale(-1, false)
         break
     }
   })

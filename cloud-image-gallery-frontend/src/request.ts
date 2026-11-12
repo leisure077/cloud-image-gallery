@@ -1,12 +1,12 @@
 import axios from "axios";
 import {message} from "ant-design-vue";
 
-// 区分开发和生产环境
-const DEV_BASE_URL = "http://localhost:8123";
-// const PROD_BASE_URL = "http://81.69.229.63";
+// 后端 API 地址：通过环境变量 VITE_API_BASE_URL 配置（见 .env.development / .env.production），
+// 未配置时兜底为本地开发地址
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8123";
 // 创建 Axios 实例
 const myAxios = axios.create({
-    baseURL: DEV_BASE_URL,
+    baseURL: BASE_URL,
     timeout: 10000,
     withCredentials: true,
 });
