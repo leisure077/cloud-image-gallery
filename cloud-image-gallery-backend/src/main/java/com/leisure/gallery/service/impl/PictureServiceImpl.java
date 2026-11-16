@@ -6,6 +6,7 @@ import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.leisure.gallery.api.aliyunai.AliYunAiApi;
@@ -117,6 +118,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 校验空间是否存在
         Long spaceId = pictureUploadRequest.getSpaceId();
+        // 判断是新增还是更新
+        Long pictureId = pictureUploadRequest.getId();
         if (spaceId != null) {
             Space space = spaceService.getById(spaceId);
             ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
@@ -125,20 +128,17 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 //            if (!loginUser.getId().equals(space.getUserId())) {
 //                throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间权限");
 //            }
-            // 校验额度
-            if (space.getTotalCount() >= space.getMaxCount()) {
-                throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间条数不足");
-            }
-            if (space.getTotalSize() >= space.getMaxSize()) {
-                throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间大小不足");
+            // 新增图片时才做快速预检；重传按大小差额处理，最终以事务内的原子条件更新为准
+            if (pictureId == null) {
+                if (space.getTotalCount() >= space.getMaxCount()) {
+                    throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间条数不足");
+                }
+                if (space.getTotalSize() >= space.getMaxSize()) {
+                    throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间大小不足");
+                }
             }
         }
-        // 判断是新增还是更新
-        Long pictureId = null;
         Picture oldPicture = null;
-        if (pictureUploadRequest != null) {
-            pictureId = pictureUploadRequest.getId();
-        }
         // 如果是更新，判断图片是否存在
         if (pictureId != null) {
             oldPicture = this.getById(pictureId);
@@ -209,27 +209,40 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 开启事务
         Long finalSpaceId = spaceId;
         Picture finalOldPicture = oldPicture;
-        transactionTemplate.execute(status -> {
-            // 插入数据
-            boolean result = this.saveOrUpdate(picture);
-            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
-            if (finalSpaceId != null) {
-                // 更新空间的使用额度：新增时占用新图大小、条数 +1；重传时按差额调整，条数不变
-                long deltaSize = picture.getPicSize();
-                long deltaCount = 1;
-                if (finalOldPicture != null) {
-                    deltaSize = picture.getPicSize() - (finalOldPicture.getPicSize() == null ? 0L : finalOldPicture.getPicSize());
-                    deltaCount = 0;
+        try {
+            transactionTemplate.execute(status -> {
+                // 插入数据
+                boolean result = this.saveOrUpdate(picture);
+                ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
+                if (finalSpaceId != null) {
+                    // 更新空间的使用额度：新增时占用新图大小、条数 +1；重传时按差额调整，条数不变
+                    long deltaSize = picture.getPicSize();
+                    long deltaCount = 1;
+                    if (finalOldPicture != null) {
+                        deltaSize = picture.getPicSize() - (finalOldPicture.getPicSize() == null ? 0L : finalOldPicture.getPicSize());
+                        deltaCount = 0;
+                    }
+                    // 原子条件更新，数据库层保证并发下不会超卖
+                    LambdaUpdateChainWrapper<Space> updateWrapper = spaceService.lambdaUpdate()
+                            .eq(Space::getId, finalSpaceId)
+                            .setSql("totalSize = totalSize + " + deltaSize)
+                            .setSql("totalCount = totalCount + " + deltaCount);
+                    if (deltaSize > 0) {
+                        updateWrapper.apply("totalSize + {0} <= maxSize", deltaSize);
+                    }
+                    if (deltaCount > 0) {
+                        updateWrapper.apply("totalCount + {0} <= maxCount", deltaCount);
+                    }
+                    boolean update = updateWrapper.update();
+                    ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "空间额度不足");
                 }
-                boolean update = spaceService.lambdaUpdate()
-                        .eq(Space::getId, finalSpaceId)
-                        .setSql("totalSize = totalSize + " + deltaSize)
-                        .setSql("totalCount = totalCount + " + deltaCount)
-                        .update();
-                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
-            }
-            return picture;
-        });
+                return picture;
+            });
+        } catch (RuntimeException e) {
+            // 事务回滚后清理已上传到对象存储的文件，避免额度不足时产生孤儿文件
+            this.clearUploadedFile(uploadPictureResult);
+            throw e;
+        }
         // 可自行实现，如果是更新，可以清理图片资源
         // this.clearPictureFile(oldPicture);
         return PictureVO.objToVo(picture);
@@ -479,6 +492,26 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
     }
 
+    /**
+     * 清理本次上传产生的对象存储文件（事务回滚时使用）
+     */
+    private void clearUploadedFile(UploadPictureResult uploadPictureResult) {
+        try {
+            if (StrUtil.isNotBlank(uploadPictureResult.getUrl())) {
+                cosManager.deleteObjectByUrl(uploadPictureResult.getUrl());
+            }
+            if (StrUtil.isNotBlank(uploadPictureResult.getThumbnailUrl())
+                    && !uploadPictureResult.getThumbnailUrl().equals(uploadPictureResult.getUrl())) {
+                cosManager.deleteObjectByUrl(uploadPictureResult.getThumbnailUrl());
+            }
+            if (StrUtil.isNotBlank(uploadPictureResult.getOriginalKey())) {
+                cosManager.deleteObject(uploadPictureResult.getOriginalKey());
+            }
+        } catch (Exception e) {
+            log.error("清理上传文件失败", e);
+        }
+    }
+
     @Override
     public void deletePicture(long pictureId, User loginUser) {
         ThrowUtils.throwIf(pictureId <= 0, ErrorCode.PARAMS_ERROR);
@@ -495,10 +528,12 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
             // 更新空间的使用额度，释放额度（公共图库图片没有 spaceId，跳过额度回补）
             if (oldPicture.getSpaceId() != null) {
+                long picSize = oldPicture.getPicSize() == null ? 0L : oldPicture.getPicSize();
+                // 原子减少并兜底，避免并发或脏数据导致额度变成负数
                 boolean update = spaceService.lambdaUpdate()
                         .eq(Space::getId, oldPicture.getSpaceId())
-                        .setSql("totalSize = totalSize - " + oldPicture.getPicSize())
-                        .setSql("totalCount = totalCount - 1")
+                        .setSql("totalSize = GREATEST(totalSize - " + picSize + ", 0)")
+                        .setSql("totalCount = GREATEST(totalCount - 1, 0)")
                         .update();
                 ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
             }

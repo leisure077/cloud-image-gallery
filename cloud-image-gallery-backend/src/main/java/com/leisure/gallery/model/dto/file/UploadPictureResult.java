@@ -19,6 +19,11 @@ public class UploadPictureResult {
     private String thumbnailUrl;
 
     /**
+     * 对象存储中的原始文件 key，用于事务失败时回滚清理
+     */
+    private String originalKey;
+
+    /**
      * 图片名称
      */
     private String picName;

@@ -73,9 +73,12 @@ public abstract class PictureUploadTemplate {
                     thumbnailCiObject = objectList.get(1);
                 }
                 // 封装压缩图的返回结果
-                return buildResult(originalFilename, compressedCiObject, thumbnailCiObject, imageInfo);
+                return buildResult(originalFilename, compressedCiObject, thumbnailCiObject, imageInfo, uploadPath);
             }
             return buildResult(originalFilename, file, uploadPath, imageInfo);
+        } catch (BusinessException e) {
+            // 业务异常（如 SSRF 拦截、文件类型/大小不合法）原样抛出，避免被统一包装成“上传失败”
+            throw e;
         } catch (Exception e) {
             log.error("图片上传到对象存储失败", e);
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "上传失败");
@@ -111,7 +114,7 @@ public abstract class PictureUploadTemplate {
      * @return
      */
     private UploadPictureResult buildResult(String originalFilename, CIObject compressedCiObject, CIObject thumbnailCiObject,
-                                            ImageInfo imageInfo) {
+                                            ImageInfo imageInfo, String uploadPath) {
         // 计算宽高
         int picWidth = compressedCiObject.getWidth();
         int picHeight = compressedCiObject.getHeight();
@@ -127,6 +130,8 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicScale(picScale);
         uploadPictureResult.setPicFormat(compressedCiObject.getFormat());
         uploadPictureResult.setPicColor(imageInfo.getAve());
+        // 设置原始文件 key，便于失败回滚
+        uploadPictureResult.setOriginalKey(uploadPath);
         // 设置缩略图地址
         uploadPictureResult.setThumbnailUrl(cosClientConfig.getHost() + "/" + thumbnailCiObject.getKey());
         // 返回可访问的地址
@@ -157,6 +162,8 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicScale(picScale);
         uploadPictureResult.setPicFormat(imageInfo.getFormat());
         uploadPictureResult.setPicColor(imageInfo.getAve());
+        // 设置原始文件 key，便于失败回滚
+        uploadPictureResult.setOriginalKey(uploadPath);
         // 返回可访问的地址
         return uploadPictureResult;
     }
