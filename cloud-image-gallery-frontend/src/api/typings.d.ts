@@ -23,6 +23,12 @@ declare namespace API {
     message?: string
   }
 
+  type BaseResponseImportTask_ = {
+    code?: number
+    data?: ImportTask
+    message?: string
+  }
+
   type BaseResponseListImageSearchResult_ = {
     code?: number
     data?: ImageSearchResult[]
@@ -240,6 +246,30 @@ declare namespace API {
     thumbUrl?: string
   }
 
+  type ImportTask = {
+    createTime?: string
+    errorMessage?: string
+    failCount?: number
+    finishTime?: string
+    id?: number
+    isDelete?: number
+    source?: string
+    status?: string
+    successCount?: number
+    taskType?: string
+    totalCount?: number
+    updateTime?: string
+    userId?: number
+  }
+
+  type ImportTaskSubmitRequest = {
+    count?: number
+    namePrefix?: string
+    searchText?: string
+    taskType?: string
+    urls?: string[]
+  }
+
   type LoginUserVO = {
     createTime?: string
     editTime?: string
@@ -409,12 +439,6 @@ declare namespace API {
     introduction?: string
     name?: string
     tags?: string[]
-  }
-
-  type PictureUploadByBatchRequest = {
-    count?: number
-    namePrefix?: string
-    searchText?: string
   }
 
   type PictureUploadRequest = {

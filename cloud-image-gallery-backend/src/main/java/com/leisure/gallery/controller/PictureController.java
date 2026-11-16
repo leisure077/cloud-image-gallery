@@ -271,19 +271,6 @@ public class PictureController {
     }
 
     /**
-     * 批量抓取并创建图片
-     */
-    @PostMapping("/upload/batch")
-    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
-    public BaseResponse<Integer> uploadPictureByBatch(@RequestBody PictureUploadByBatchRequest pictureUploadByBatchRequest,
-                                                      HttpServletRequest request) {
-        ThrowUtils.throwIf(pictureUploadByBatchRequest == null, ErrorCode.PARAMS_ERROR);
-        User loginUser = userService.getLoginUser(request);
-        int uploadCount = pictureService.uploadPictureByBatch(pictureUploadByBatchRequest, loginUser);
-        return ResultUtils.success(uploadCount);
-    }
-
-    /**
      * 以图搜图（需登录；公开图库仅能搜审核通过的图片，空间图片需具备查看权限）
      */
     @PostMapping("/search/picture")

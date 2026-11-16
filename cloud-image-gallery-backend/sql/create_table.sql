@@ -132,3 +132,24 @@ WHERE s.isDelete = 0
     SELECT 1 FROM space_user su
     WHERE su.spaceId = s.id AND su.userId = s.userId
 );
+
+-- 批量导入任务表（异步抓取 / URL 列表导入）
+create table if not exists import_task
+(
+    id           bigint auto_increment comment 'id' primary key,
+    userId       bigint                                not null comment '提交用户 id',
+    taskType     varchar(32)                           not null comment '任务类型：SCRAPE-关键词抓取 / URL_LIST-URL 列表导入',
+    source       text                                  null comment '任务来源参数（JSON）',
+    status       varchar(32) default 'PENDING'         not null comment '任务状态：PENDING/RUNNING/SUCCESS/PARTIAL_SUCCESS/FAILED',
+    totalCount   int         default 0                 not null comment '计划导入数量',
+    successCount int         default 0                 not null comment '成功数量',
+    failCount    int         default 0                 not null comment '失败数量',
+    errorMessage varchar(1024)                         null comment '失败原因 / 最后一次错误信息',
+    createTime   datetime    default CURRENT_TIMESTAMP not null comment '创建时间',
+    updateTime   datetime    default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment '更新时间',
+    finishTime   datetime                              null comment '完成时间',
+    isDelete     tinyint     default 0                 not null comment '是否删除',
+    INDEX idx_userId (userId),
+    INDEX idx_status (status),
+    INDEX idx_createTime (createTime)
+) comment '批量导入任务' collate = utf8mb4_unicode_ci;
