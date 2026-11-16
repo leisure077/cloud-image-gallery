@@ -1,6 +1,7 @@
 package com.leisure.gallery.manager;
 
 import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.StrUtil;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.model.COSObject;
 import com.qcloud.cos.model.GetObjectRequest;
@@ -8,6 +9,7 @@ import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.PutObjectResult;
 import com.qcloud.cos.model.ciModel.persistence.PicOperations;
 import com.leisure.gallery.config.CosClientConfig;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
@@ -15,6 +17,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
+@Slf4j
 @Component
 public class CosManager {
 
@@ -68,7 +71,7 @@ public class CosManager {
         compressRule.setBucket(cosClientConfig.getBucket());
         compressRule.setRule("imageMogr2/format/webp");
         rules.add(compressRule);
-        // 2. 缩略图处理，仅对 > 20 KB 的图片生成缩略图
+        // 2. 缩略图处理，仅对 > 2 KB 的图片生成缩略图
         if (file.length() > 2 * 1024) {
             PicOperations.Rule thumbnailRule = new PicOperations.Rule();
             // 拼接缩略图的路径
@@ -92,5 +95,23 @@ public class CosManager {
      */
     public void deleteObject(String key) {
         cosClient.deleteObject(cosClientConfig.getBucket(), key);
+    }
+
+    /**
+     * 根据图片访问地址删除对象
+     *
+     * @param url 图片访问地址
+     */
+    public void deleteObjectByUrl(String url) {
+        if (StrUtil.isBlank(url)) {
+            return;
+        }
+        // 数据库存的是完整访问地址（host + "/" + key），需要先还原成对象键
+        String prefix = StrUtil.removeSuffix(cosClientConfig.getHost(), "/") + "/";
+        if (!url.startsWith(prefix)) {
+            log.warn("图片地址不属于当前对象存储，跳过删除：{}", url);
+            return;
+        }
+        deleteObject(url.substring(prefix.length()));
     }
 }

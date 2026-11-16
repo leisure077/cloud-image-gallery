@@ -466,11 +466,11 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             return;
         }
         // 删除图片
-        cosManager.deleteObject(pictureUrl);
+        cosManager.deleteObjectByUrl(pictureUrl);
         // 删除缩略图
         String thumbnailUrl = oldPicture.getThumbnailUrl();
         if (StrUtil.isNotBlank(thumbnailUrl)) {
-            cosManager.deleteObject(thumbnailUrl);
+            cosManager.deleteObjectByUrl(thumbnailUrl);
         }
     }
 
