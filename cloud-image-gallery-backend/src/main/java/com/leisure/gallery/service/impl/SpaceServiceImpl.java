@@ -111,15 +111,13 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
                 // 创建
                 boolean result = this.save(space);
                 ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "保存空间到数据库失败");
-                // 创建成功后，如果是团队空间，关联新增团队成员记录
-                if (SpaceTypeEnum.TEAM.getValue() == space.getSpaceType()) {
-                    SpaceUser spaceUser = new SpaceUser();
-                    spaceUser.setSpaceId(space.getId());
-                    spaceUser.setUserId(userId);
-                    spaceUser.setSpaceRole(SpaceRoleEnum.ADMIN.getValue());
-                    result = spaceUserService.save(spaceUser);
-                    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建团队成员记录失败");
-                }
+                // 创建成功后，为空间所有者新增管理员成员记录（私有空间与团队空间统一成员模型）
+                SpaceUser spaceUser = new SpaceUser();
+                spaceUser.setSpaceId(space.getId());
+                spaceUser.setUserId(userId);
+                spaceUser.setSpaceRole(SpaceRoleEnum.ADMIN.getValue());
+                result = spaceUserService.save(spaceUser);
+                ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建空间成员记录失败");
                 // 创建分表（仅对旗舰版团队空间生效）
                 dynamicShardingManager.createSpacePictureTable(space);
                 // 返回新写入的数据 id

@@ -1,7 +1,6 @@
 package com.leisure.gallery.config;
 
 import cn.hutool.http.ContentType;
-import cn.hutool.http.Header;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
@@ -22,8 +21,9 @@ public class HttpRequestWrapperFilter implements Filter {
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain) throws ServletException, IOException {
         if (request instanceof HttpServletRequest) {
             HttpServletRequest servletRequest = (HttpServletRequest) request;
-            String contentType = servletRequest.getHeader(Header.CONTENT_TYPE.getValue());
-            if (ContentType.JSON.getValue().equals(contentType)) {
+            // 兼容 application/json;charset=UTF-8 等带参数的 Content-Type
+            String contentType = servletRequest.getContentType();
+            if (contentType != null && contentType.toLowerCase().startsWith(ContentType.JSON.getValue())) {
                 // 可以再细粒度一些，只有需要进行空间权限校验的接口才需要包一层
                 chain.doFilter(new RequestWrapper(servletRequest), response);
             } else {

@@ -1,48 +1,48 @@
 package com.leisure.gallery.manager.auth;
 
-import cn.dev33.satoken.stp.StpInterface;
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.util.ObjUtil;
-import cn.hutool.core.util.ObjectUtil;
-import cn.hutool.core.util.ReflectUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.extra.servlet.ServletUtil;
 import cn.hutool.http.ContentType;
-import cn.hutool.http.Header;
 import cn.hutool.json.JSONUtil;
+import cn.dev33.satoken.stp.StpInterface;
 import com.leisure.gallery.exception.BusinessException;
 import com.leisure.gallery.exception.ErrorCode;
+import com.leisure.gallery.manager.auth.annotation.SaSpaceCheckPermission;
+import com.leisure.gallery.manager.auth.model.SpaceResourceType;
 import com.leisure.gallery.manager.auth.model.SpaceUserPermissionConstant;
 import com.leisure.gallery.model.entity.Picture;
 import com.leisure.gallery.model.entity.Space;
 import com.leisure.gallery.model.entity.SpaceUser;
 import com.leisure.gallery.model.entity.User;
 import com.leisure.gallery.model.enums.SpaceRoleEnum;
-import com.leisure.gallery.model.enums.SpaceTypeEnum;
 import com.leisure.gallery.service.PictureService;
 import com.leisure.gallery.service.SpaceService;
 import com.leisure.gallery.service.SpaceUserService;
 import com.leisure.gallery.service.UserService;
-import org.springframework.beans.factory.annotation.Value;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import static com.leisure.gallery.constant.UserConstant.USER_LOGIN_STATE;
 
 /**
  * 自定义权限加载接口实现类
+ * <p>
+ * 空间鉴权只按 {@link SaSpaceCheckPermission#resource()} 声明的资源类型解析资源 id，
+ * 避免一次请求中同时读取 spaceId、pictureId 等多个字段导致校验对象与实际操作对象不一致。
  */
-@Component    // 保证此类被 SpringBoot 扫描，完成 Sa-Token 的自定义权限验证扩展
+@Component
 public class StpInterfaceImpl implements StpInterface {
-
-    // 默认是 /api
-    @Value("${server.servlet.context-path}")
-    private String contextPath;
 
     @Resource
     private UserService userService;
@@ -68,93 +68,22 @@ public class StpInterfaceImpl implements StpInterface {
         if (!StpKit.SPACE_TYPE.equals(loginType)) {
             return new ArrayList<>();
         }
-        // 管理员权限，表示权限校验通过
-        List<String> ADMIN_PERMISSIONS = spaceUserAuthManager.getPermissionsByRole(SpaceRoleEnum.ADMIN.getValue());
-        // 获取上下文对象
-        SpaceUserAuthContext authContext = getAuthContextByRequest();
-        // 如果所有字段都为空，表示查询公共图库，可以通过
-        if (isAllFieldsNull(authContext)) {
-            return ADMIN_PERMISSIONS;
-        }
-        // 获取 userId
-        User loginUser = (User) StpKit.SPACE.getSessionByLoginId(loginId).get(USER_LOGIN_STATE);
+        User loginUser = getLoginUser(loginId);
         if (loginUser == null) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "用户未登录");
         }
-        Long userId = loginUser.getId();
-        // 优先从上下文中获取 SpaceUser 对象
-        SpaceUser spaceUser = authContext.getSpaceUser();
-        if (spaceUser != null) {
-            return spaceUserAuthManager.getPermissionsByRole(spaceUser.getSpaceRole());
-        }
-        // 如果有 spaceUserId，必然是团队空间，通过数据库查询 SpaceUser 对象
-        Long spaceUserId = authContext.getSpaceUserId();
-        if (spaceUserId != null) {
-            spaceUser = spaceUserService.getById(spaceUserId);
-            if (spaceUser == null) {
-                throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间用户信息");
-            }
-            // 取出当前登录用户对应的 spaceUser
-            SpaceUser loginSpaceUser = spaceUserService.lambdaQuery()
-                    .eq(SpaceUser::getSpaceId, spaceUser.getSpaceId())
-                    .eq(SpaceUser::getUserId, userId)
-                    .one();
-            if (loginSpaceUser == null) {
-                return new ArrayList<>();
-            }
-            // 这里会导致管理员在私有空间没有权限，可以再查一次库处理
-            return spaceUserAuthManager.getPermissionsByRole(loginSpaceUser.getSpaceRole());
-        }
-        // 如果没有 spaceUserId，尝试通过 spaceId 或 pictureId 获取 Space 对象并处理
-        Long spaceId = authContext.getSpaceId();
-        if (spaceId == null) {
-            // 如果没有 spaceId，通过 pictureId 获取 Picture 对象和 Space 对象
-            Long pictureId = authContext.getPictureId();
-            // 图片 id 也没有，则默认通过权限校验
-            if (pictureId == null) {
-                return ADMIN_PERMISSIONS;
-            }
-            Picture picture = pictureService.lambdaQuery()
-                    .eq(Picture::getId, pictureId)
-                    .select(Picture::getId, Picture::getSpaceId, Picture::getUserId)
-                    .one();
-            if (picture == null) {
-                throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到图片信息");
-            }
-            spaceId = picture.getSpaceId();
-            // 公共图库，仅本人或管理员可操作
-            if (spaceId == null) {
-                if (picture.getUserId().equals(userId) || userService.isAdmin(loginUser)) {
-                    return ADMIN_PERMISSIONS;
-                } else {
-                    // 不是自己的图片，仅可查看
-                    return Collections.singletonList(SpaceUserPermissionConstant.PICTURE_VIEW);
-                }
-            }
-        }
-        // 获取 Space 对象
-        Space space = spaceService.getById(spaceId);
-        if (space == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间信息");
-        }
-        // 根据 Space 类型判断权限
-        if (space.getSpaceType() == SpaceTypeEnum.PRIVATE.getValue()) {
-            // 私有空间，仅本人或管理员有权限
-            if (space.getUserId().equals(userId) || userService.isAdmin(loginUser)) {
-                return ADMIN_PERMISSIONS;
-            } else {
-                return new ArrayList<>();
-            }
-        } else {
-            // 团队空间，查询 SpaceUser 并获取角色和权限
-            spaceUser = spaceUserService.lambdaQuery()
-                    .eq(SpaceUser::getSpaceId, spaceId)
-                    .eq(SpaceUser::getUserId, userId)
-                    .one();
-            if (spaceUser == null) {
-                return new ArrayList<>();
-            }
-            return spaceUserAuthManager.getPermissionsByRole(spaceUser.getSpaceRole());
+        SpaceAuthResource resource = resolveResource();
+        switch (resource.getType()) {
+            case SPACE:
+                return getSpacePermissionList(resource, loginUser);
+            case PICTURE:
+                return getPicturePermissionList(resource, loginUser);
+            case SPACE_USER:
+                return getSpaceUserPermissionList(resource, loginUser);
+            case NONE:
+            default:
+                // 未声明具体资源，按公共图库权限处理（默认最小权限）
+                return spaceUserAuthManager.getPublicPermissionList(loginUser);
         }
     }
 
@@ -167,60 +96,145 @@ public class StpInterfaceImpl implements StpInterface {
     }
 
     /**
-     * 从请求中获取上下文对象
+     * 从 Space 会话中获取登录用户
      */
-    private SpaceUserAuthContext getAuthContextByRequest() {
-        HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
-        String contentType = request.getHeader(Header.CONTENT_TYPE.getValue());
-        SpaceUserAuthContext authRequest;
-        // 获取请求参数
-        if (ContentType.JSON.getValue().equals(contentType)) {
-            String body = ServletUtil.getBody(request);
-            authRequest = JSONUtil.toBean(body, SpaceUserAuthContext.class);
-        } else {
-            Map<String, String> paramMap = ServletUtil.getParamMap(request);
-            authRequest = BeanUtil.toBean(paramMap, SpaceUserAuthContext.class);
+    private User getLoginUser(Object loginId) {
+        try {
+            Object user = StpKit.SPACE.getSessionByLoginId(loginId).get(USER_LOGIN_STATE);
+            return (User) user;
+        } catch (Exception e) {
+            return null;
         }
-        // 根据请求路径区分 id 字段的含义
-        Long id = authRequest.getId();
-        if (ObjUtil.isNotNull(id)) {
-            // 获取到请求路径的业务前缀，/api/picture/aaa?a=1
-            String requestURI = request.getRequestURI();
-            // 先替换掉上下文，剩下的就是前缀
-            String partURI = requestURI.replace(contextPath + "/", "");
-            // 获取前缀的第一个斜杠前的字符串
-            String moduleName = StrUtil.subBefore(partURI, "/", false);
-            switch (moduleName) {
-                case "picture":
-                    authRequest.setPictureId(id);
-                    break;
-                case "spaceUser":
-                    authRequest.setSpaceUserId(id);
-                    break;
-                case "space":
-                    authRequest.setSpaceId(id);
-                    break;
-                default:
-            }
-        }
-        return authRequest;
     }
 
     /**
-     * 判断对象的所有字段是否为空
-     *
-     * @param object
-     * @return
+     * 空间资源：按 spaceId 校验
      */
-    private boolean isAllFieldsNull(Object object) {
-        if (object == null) {
-            return true; // 对象本身为空
+    private List<String> getSpacePermissionList(SpaceAuthResource resource, User loginUser) {
+        Long spaceId = resource.getId();
+        if (spaceId == null) {
+            return resource.isRequired()
+                    ? new ArrayList<>()
+                    : spaceUserAuthManager.getPublicPermissionList(loginUser);
         }
-        // 获取所有字段并判断是否所有字段都为空
-        return Arrays.stream(ReflectUtil.getFields(object.getClass()))
-                // 获取字段值
-                .map(field -> ReflectUtil.getFieldValue(object, field))
-                // 检查是否所有字段都为空
-                .allMatch(ObjectUtil::isEmpty);
+        Space space = spaceService.getById(spaceId);
+        if (space == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间信息");
+        }
+        return spaceUserAuthManager.getPermissionList(space, loginUser);
+    }
+
+    /**
+     * 图片资源：根据图片所属空间校验；公共图库图片仅本人或平台管理员拥有全部权限
+     */
+    private List<String> getPicturePermissionList(SpaceAuthResource resource, User loginUser) {
+        Long pictureId = resource.getId();
+        if (pictureId == null) {
+            return resource.isRequired()
+                    ? new ArrayList<>()
+                    : spaceUserAuthManager.getPublicPermissionList(loginUser);
+        }
+        Picture picture = pictureService.lambdaQuery()
+                .eq(Picture::getId, pictureId)
+                .select(Picture::getId, Picture::getSpaceId, Picture::getUserId)
+                .one();
+        if (picture == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到图片信息");
+        }
+        Long spaceId = picture.getSpaceId();
+        // 公共图库
+        if (spaceId == null) {
+            if (picture.getUserId().equals(loginUser.getId()) || userService.isAdmin(loginUser)) {
+                return spaceUserAuthManager.getPermissionsByRole(SpaceRoleEnum.ADMIN.getValue());
+            }
+            return Collections.singletonList(SpaceUserPermissionConstant.PICTURE_VIEW);
+        }
+        Space space = spaceService.getById(spaceId);
+        if (space == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间信息");
+        }
+        return spaceUserAuthManager.getPermissionList(space, loginUser);
+    }
+
+    /**
+     * 空间成员资源：先查成员所属空间，再按空间校验
+     */
+    private List<String> getSpaceUserPermissionList(SpaceAuthResource resource, User loginUser) {
+        Long spaceUserId = resource.getId();
+        if (spaceUserId == null) {
+            return resource.isRequired()
+                    ? new ArrayList<>()
+                    : spaceUserAuthManager.getPublicPermissionList(loginUser);
+        }
+        SpaceUser spaceUser = spaceUserService.getById(spaceUserId);
+        if (spaceUser == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间成员信息");
+        }
+        Space space = spaceService.getById(spaceUser.getSpaceId());
+        if (space == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "未找到空间信息");
+        }
+        return spaceUserAuthManager.getPermissionList(space, loginUser);
+    }
+
+    /**
+     * 从当前请求的注解声明中解析资源类型与资源 id
+     */
+    private SpaceAuthResource resolveResource() {
+        ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        if (attributes == null) {
+            return SpaceAuthResource.none();
+        }
+        HttpServletRequest request = attributes.getRequest();
+        HandlerMethod handlerMethod = (HandlerMethod) request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE);
+        if (handlerMethod == null) {
+            return SpaceAuthResource.none();
+        }
+        SaSpaceCheckPermission annotation = handlerMethod.getMethodAnnotation(SaSpaceCheckPermission.class);
+        if (annotation == null || annotation.resource() == SpaceResourceType.NONE) {
+            return SpaceAuthResource.none();
+        }
+        Long resourceId = getResourceId(request, annotation.resourceIdParam());
+        return new SpaceAuthResource(annotation.resource(), resourceId, annotation.resourceRequired());
+    }
+
+    /**
+     * 从查询参数或 JSON 请求体中读取资源 id
+     */
+    private Long getResourceId(HttpServletRequest request, String paramName) {
+        String value = request.getParameter(paramName);
+        if (StrUtil.isBlank(value)) {
+            String contentType = request.getContentType();
+            if (contentType != null && contentType.toLowerCase().startsWith(ContentType.JSON.getValue())) {
+                String body = ServletUtil.getBody(request);
+                if (StrUtil.isNotBlank(body)) {
+                    Object bodyValue = JSONUtil.parseObj(body).get(paramName);
+                    value = bodyValue == null ? null : String.valueOf(bodyValue);
+                }
+            }
+        }
+        if (StrUtil.isBlank(value)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value.trim());
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "资源 id 格式不正确");
+        }
+    }
+
+    /**
+     * 本次请求的鉴权资源
+     */
+    @Getter
+    @RequiredArgsConstructor
+    private static class SpaceAuthResource {
+        private final SpaceResourceType type;
+        private final Long id;
+        private final boolean required;
+
+        private static SpaceAuthResource none() {
+            return new SpaceAuthResource(SpaceResourceType.NONE, null, false);
+        }
     }
 }

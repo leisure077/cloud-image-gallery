@@ -3,6 +3,7 @@ package com.leisure.gallery.manager.auth.annotation;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.leisure.gallery.manager.auth.StpKit;
+import com.leisure.gallery.manager.auth.model.SpaceResourceType;
 import org.springframework.core.annotation.AliasFor;
 
 import java.lang.annotation.ElementType;
@@ -52,5 +53,28 @@ public @interface SaSpaceCheckPermission {
      */
     @AliasFor(annotation = SaCheckPermission.class)
     String[] orRole() default {};
+
+    /**
+     * 本次请求操作的资源类型，鉴权时只按该类型解析资源 id
+     *
+     * @return 资源类型
+     */
+    SpaceResourceType resource() default SpaceResourceType.NONE;
+
+    /**
+     * 资源 id 在请求参数或 JSON 请求体中的字段名
+     *
+     * @return 资源 id 字段名
+     */
+    String resourceIdParam() default "id";
+
+    /**
+     * 资源 id 是否必填
+     * <p>
+     * 部分接口（如公共图库上传、公共图库列表）允许不传 spaceId，此时按公共图库权限处理。
+     *
+     * @return 是否必填
+     */
+    boolean resourceRequired() default true;
 
 }

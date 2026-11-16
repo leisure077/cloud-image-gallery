@@ -122,3 +122,13 @@ ALTER TABLE user
     ADD COLUMN vipExpireTime datetime NULL COMMENT '会员过期时间',
     ADD COLUMN vipCode varchar(128) NULL COMMENT '会员兑换码',
     ADD COLUMN vipNumber bigint NULL COMMENT '会员编号';
+
+-- 统一空间成员模型：为存量空间补齐所有者的管理员成员记录（可重复执行）
+INSERT INTO space_user (spaceId, userId, spaceRole)
+SELECT s.id, s.userId, 'admin'
+FROM space s
+WHERE s.isDelete = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM space_user su
+    WHERE su.spaceId = s.id AND su.userId = s.userId
+);
