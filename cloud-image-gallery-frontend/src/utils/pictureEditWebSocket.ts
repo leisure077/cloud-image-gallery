@@ -1,3 +1,5 @@
+import { PICTURE_EDIT_MESSAGE_TYPE_ENUM } from '@/constants/picture.ts'
+
 export default class PictureEditWebSocket {
   private pictureId: number
   private socket: WebSocket | null
@@ -6,9 +8,13 @@ export default class PictureEditWebSocket {
   private reconnectAttempts = 0
   private reconnectTimer: number | null = null
   private manuallyClosed = false
+  // 心跳续租相关：断网或关闭页面后心跳停止，服务端编辑锁会在 TTL 后自动释放
+  private heartbeatTimer: number | null = null
   // 重连配置：最多重试次数与基础延迟（指数退避）
   private static readonly MAX_RECONNECT_ATTEMPTS = 5
   private static readonly RECONNECT_BASE_DELAY = 1000
+  // 心跳间隔需小于服务端锁 TTL（30 秒）
+  private static readonly HEARTBEAT_INTERVAL = 10_000
 
   constructor(pictureId: number) {
     this.pictureId = pictureId // 当前编辑的图片 ID
@@ -36,6 +42,8 @@ export default class PictureEditWebSocket {
       console.log('WebSocket 连接已建立')
       // 连接成功后重置重连计数
       this.reconnectAttempts = 0
+      // 启动心跳，定期续租编辑锁
+      this.startHeartbeat()
       this.triggerEvent('open')
     }
 
@@ -52,6 +60,8 @@ export default class PictureEditWebSocket {
     // 监听连接关闭事件
     this.socket.onclose = (event) => {
       console.log('WebSocket 连接已关闭:', event)
+      // 连接关闭后停止心跳，锁由服务端 TTL 兜底释放
+      this.stopHeartbeat()
       this.triggerEvent('close', event)
       // 非手动关闭时自动重连（指数退避）
       this.scheduleReconnect()
@@ -85,11 +95,36 @@ export default class PictureEditWebSocket {
   }
 
   /**
+   * 启动心跳：定时发送 HEARTBEAT，服务端据此续租编辑锁
+   */
+  private startHeartbeat() {
+    this.stopHeartbeat()
+    this.heartbeatTimer = window.setInterval(() => {
+      if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+        this.socket.send(
+          JSON.stringify({ type: PICTURE_EDIT_MESSAGE_TYPE_ENUM.HEARTBEAT })
+        )
+      }
+    }, PictureEditWebSocket.HEARTBEAT_INTERVAL)
+  }
+
+  /**
+   * 停止心跳
+   */
+  private stopHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+  }
+
+  /**
    * 关闭 WebSocket 连接（手动关闭，不再自动重连）
    */
   disconnect() {
     // 标记手动关闭，并取消未执行的重连任务
     this.manuallyClosed = true
+    this.stopHeartbeat()
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null

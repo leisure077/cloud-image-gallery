@@ -14,6 +14,7 @@ import com.leisure.gallery.model.entity.User;
 import com.leisure.gallery.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -25,6 +26,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 图片编辑 WebSocket 处理器
@@ -33,6 +35,16 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 public class PictureEditHandler extends TextWebSocketHandler {
 
+    /**
+     * 编辑锁租约：30 秒内没有心跳 / 编辑操作即视为过期
+     */
+    private static final long EDIT_LOCK_TTL_MS = 30_000L;
+
+    /**
+     * 过期锁清理间隔（毫秒）
+     */
+    private static final long LOCK_EVICT_INTERVAL_MS = 5_000L;
+
     @Resource
     private UserService userService;
 
@@ -40,8 +52,8 @@ public class PictureEditHandler extends TextWebSocketHandler {
     @Lazy
     private PictureEditEventProducer pictureEditEventProducer;
 
-    // 每张图片的编辑状态，key: pictureId, value: 当前正在编辑的用户 ID
-    private final Map<Long, Long> pictureEditingUsers = new ConcurrentHashMap<>();
+    // 每张图片的编辑锁，key: pictureId, value: 带过期时间的编辑锁
+    private final Map<Long, EditLock> pictureEditingLocks = new ConcurrentHashMap<>();
 
     // 保存所有连接的会话，key: pictureId, value: 用户会话集合
     private final Map<Long, Set<WebSocketSession>> pictureSessions = new ConcurrentHashMap<>();
@@ -90,7 +102,11 @@ public class PictureEditHandler extends TextWebSocketHandler {
     }
 
     /**
-     * 进入编辑状态
+     * 进入编辑状态（获取或续租编辑锁）
+     * <p>
+     * 1. 无锁或锁已过期：获取新锁；
+     * 2. 锁属于当前用户：视为断线重连 / 重复进入，直接续租，无需等待过期；
+     * 3. 锁属于其他用户且未过期：保持原状，不允许进入。
      *
      * @param pictureEditRequestMessage
      * @param session
@@ -98,23 +114,42 @@ public class PictureEditHandler extends TextWebSocketHandler {
      * @param pictureId
      */
     public void handleEnterEditMessage(PictureEditRequestMessage pictureEditRequestMessage, WebSocketSession session, User user, Long pictureId) throws IOException {
-        // 没有用户正在编辑该图片，才能进入编辑
-        if (!pictureEditingUsers.containsKey(pictureId)) {
-            // 设置用户正在编辑该图片
-            pictureEditingUsers.put(pictureId, user.getId());
-            // 构造响应，发送加入编辑的消息通知
-            PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
-            pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.ENTER_EDIT.getValue());
-            String message = String.format("用户 %s 开始编辑图片", user.getUserName());
-            pictureEditResponseMessage.setMessage(message);
-            pictureEditResponseMessage.setUser(userService.getUserVO(user));
-            // 广播给所有用户
-            broadcastToPicture(pictureId, pictureEditResponseMessage);
+        final long now = System.currentTimeMillis();
+        AtomicBoolean acquired = new AtomicBoolean(false);
+        pictureEditingLocks.compute(pictureId, (key, lock) -> {
+            if (lock == null) {
+                acquired.set(true);
+                return new EditLock(user.getId(), now + EDIT_LOCK_TTL_MS);
+            }
+            // 本人持有（断线重连 / 重复进入）：续租
+            if (lock.isOwnedBy(user.getId())) {
+                lock.renew(EDIT_LOCK_TTL_MS);
+                acquired.set(true);
+                return lock;
+            }
+            // 他人持有但已过期：清理死锁并重新分配
+            if (lock.isExpired(now)) {
+                acquired.set(true);
+                return new EditLock(user.getId(), now + EDIT_LOCK_TTL_MS);
+            }
+            return lock;
+        });
+        if (!acquired.get()) {
+            log.info("图片正在被其他用户编辑，pictureId = {}, userId = {}", pictureId, user.getId());
+            return;
         }
+        // 构造响应，发送加入编辑的消息通知（重连时也广播，便于重连客户端恢复编辑状态）
+        PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
+        pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.ENTER_EDIT.getValue());
+        String message = String.format("用户 %s 开始编辑图片", user.getUserName());
+        pictureEditResponseMessage.setMessage(message);
+        pictureEditResponseMessage.setUser(userService.getUserVO(user));
+        // 广播给所有用户
+        broadcastToPicture(pictureId, pictureEditResponseMessage);
     }
 
     /**
-     * 处理编辑操作
+     * 处理编辑操作（仅锁持有者可操作，并顺带续租）
      *
      * @param pictureEditRequestMessage
      * @param session
@@ -122,28 +157,40 @@ public class PictureEditHandler extends TextWebSocketHandler {
      * @param pictureId
      */
     public void handleEditActionMessage(PictureEditRequestMessage pictureEditRequestMessage, WebSocketSession session, User user, Long pictureId) throws IOException {
-        // 正在编辑的用户
-        Long editingUserId = pictureEditingUsers.get(pictureId);
         String editAction = pictureEditRequestMessage.getEditAction();
         PictureEditActionEnum actionEnum = PictureEditActionEnum.getEnumByValue(editAction);
         if (actionEnum == null) {
             log.error("无效的编辑动作");
             return;
         }
-        // 确认是当前的编辑者
-        if (editingUserId != null && editingUserId.equals(user.getId())) {
-            // 构造响应，发送具体操作的通知
-            PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
-            pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.EDIT_ACTION.getValue());
-            String message = String.format("%s 执行 %s", user.getUserName(), actionEnum.getText());
-            pictureEditResponseMessage.setMessage(message);
-            pictureEditResponseMessage.setEditAction(editAction);
-            pictureEditResponseMessage.setUser(userService.getUserVO(user));
-            // 广播给除了当前客户端之外的其他用户，否则会造成重复编辑
-            broadcastToPicture(pictureId, pictureEditResponseMessage, session);
+        EditLock lock = pictureEditingLocks.get(pictureId);
+        // 只有锁持有者才能执行编辑操作；操作成功的同时续租
+        if (lock == null || !lock.isOwnedBy(user.getId()) || !lock.renewIfValid(EDIT_LOCK_TTL_MS)) {
+            return;
         }
+        // 构造响应，发送具体操作的通知
+        PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
+        pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.EDIT_ACTION.getValue());
+        String message = String.format("%s 执行 %s", user.getUserName(), actionEnum.getText());
+        pictureEditResponseMessage.setMessage(message);
+        pictureEditResponseMessage.setEditAction(editAction);
+        pictureEditResponseMessage.setUser(userService.getUserVO(user));
+        // 广播给除了当前客户端之外的其他用户，否则会造成重复编辑
+        broadcastToPicture(pictureId, pictureEditResponseMessage, session);
     }
 
+    /**
+     * 心跳续租：前端定时发送心跳，浏览器直接关闭 / 断网后心跳停止，锁会在 TTL 后自动过期
+     *
+     * @param user      当前用户
+     * @param pictureId 图片 id
+     */
+    public void handleHeartbeatMessage(User user, Long pictureId) {
+        EditLock lock = pictureEditingLocks.get(pictureId);
+        if (lock != null && lock.isOwnedBy(user.getId())) {
+            lock.renewIfValid(EDIT_LOCK_TTL_MS);
+        }
+    }
 
     /**
      * 退出编辑状态
@@ -154,20 +201,45 @@ public class PictureEditHandler extends TextWebSocketHandler {
      * @param pictureId
      */
     public void handleExitEditMessage(PictureEditRequestMessage pictureEditRequestMessage, WebSocketSession session, User user, Long pictureId) throws IOException {
-        // 正在编辑的用户
-        Long editingUserId = pictureEditingUsers.get(pictureId);
-        // 确认是当前的编辑者
-        if (editingUserId != null && editingUserId.equals(user.getId())) {
-            // 移除用户正在编辑该图片
-            pictureEditingUsers.remove(pictureId);
-            // 构造响应，发送退出编辑的消息通知
+        EditLock lock = pictureEditingLocks.get(pictureId);
+        // 只有锁持有者才能释放
+        if (lock == null || !lock.isOwnedBy(user.getId())) {
+            return;
+        }
+        // 移除当前图片的编辑锁
+        pictureEditingLocks.remove(pictureId, lock);
+        // 构造响应，发送退出编辑的消息通知
+        PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
+        pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.EXIT_EDIT.getValue());
+        String message = String.format("用户 %s 退出编辑图片", user.getUserName());
+        pictureEditResponseMessage.setMessage(message);
+        pictureEditResponseMessage.setUser(userService.getUserVO(user));
+        broadcastToPicture(pictureId, pictureEditResponseMessage);
+    }
+
+    /**
+     * 定时清理过期的编辑锁，避免用户直接关闭浏览器或断网后锁被永久占用
+     */
+    @Scheduled(fixedDelay = LOCK_EVICT_INTERVAL_MS)
+    public void evictExpiredEditLocks() {
+        long now = System.currentTimeMillis();
+        pictureEditingLocks.forEach((pictureId, lock) -> {
+            if (!lock.isExpired(now)) {
+                return;
+            }
+            if (!pictureEditingLocks.remove(pictureId, lock)) {
+                return;
+            }
+            log.info("编辑锁已过期释放，pictureId = {}, userId = {}", pictureId, lock.getUserId());
             PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
             pictureEditResponseMessage.setType(PictureEditMessageTypeEnum.EXIT_EDIT.getValue());
-            String message = String.format("用户 %s 退出编辑图片", user.getUserName());
-            pictureEditResponseMessage.setMessage(message);
-            pictureEditResponseMessage.setUser(userService.getUserVO(user));
-            broadcastToPicture(pictureId, pictureEditResponseMessage);
-        }
+            pictureEditResponseMessage.setMessage("编辑锁已超时释放，其他用户可以重新进入编辑");
+            try {
+                broadcastToPicture(pictureId, pictureEditResponseMessage);
+            } catch (IOException e) {
+                log.error("广播编辑锁过期消息失败，pictureId = {}", pictureId, e);
+            }
+        });
     }
 
     /**
@@ -183,7 +255,7 @@ public class PictureEditHandler extends TextWebSocketHandler {
         // 从 Session 属性中获取到公共参数
         User user = (User) session.getAttributes().get("user");
         Long pictureId = (Long) session.getAttributes().get("pictureId");
-        // 移除当前用户的编辑状态
+        // 移除当前用户的编辑状态（正常关闭时立即释放锁，异常断线则依赖 TTL 兜底）
         handleExitEditMessage(null, session, user, pictureId);
         // 删除会话
         Set<WebSocketSession> sessionSet = pictureSessions.get(pictureId);
@@ -243,20 +315,56 @@ public class PictureEditHandler extends TextWebSocketHandler {
     private void broadcastToPicture(Long pictureId, PictureEditResponseMessage pictureEditResponseMessage) throws IOException {
         broadcastToPicture(pictureId, pictureEditResponseMessage, null);
     }
+
+    /**
+     * 带过期时间的编辑锁
+     */
+    private static final class EditLock {
+
+        /**
+         * 锁持有者
+         */
+        private final Long userId;
+
+        /**
+         * 过期时间戳（毫秒）
+         */
+        private volatile long expireAt;
+
+        private EditLock(Long userId, long expireAt) {
+            this.userId = userId;
+            this.expireAt = expireAt;
+        }
+
+        private Long getUserId() {
+            return userId;
+        }
+
+        private boolean isOwnedBy(Long otherUserId) {
+            return userId.equals(otherUserId);
+        }
+
+        private boolean isExpired(long now) {
+            return now >= expireAt;
+        }
+
+        /**
+         * 续租：仅当锁尚未过期时成功
+         */
+        private synchronized boolean renewIfValid(long ttlMs) {
+            long now = System.currentTimeMillis();
+            if (now >= expireAt) {
+                return false;
+            }
+            expireAt = now + ttlMs;
+            return true;
+        }
+
+        /**
+         * 续租（调用方已确认是锁持有者）
+         */
+        private synchronized void renew(long ttlMs) {
+            expireAt = System.currentTimeMillis() + ttlMs;
+        }
+    }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

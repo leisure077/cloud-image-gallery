@@ -243,6 +243,15 @@ const initWebsocket = () => {
     message.info(msg.message)
     editingUser.value = undefined
   })
+
+  // 断线重连成功后，如果本地仍处于编辑状态，重新申请编辑锁（重获锁）
+  websocket.on('open', () => {
+    if (editingUser.value?.id === loginUser.id) {
+      websocket?.sendMessage({
+        type: PICTURE_EDIT_MESSAGE_TYPE_ENUM.ENTER_EDIT,
+      })
+    }
+  })
 }
 
 // 监听属性和 visible 变化，初始化 WebSocket 连接

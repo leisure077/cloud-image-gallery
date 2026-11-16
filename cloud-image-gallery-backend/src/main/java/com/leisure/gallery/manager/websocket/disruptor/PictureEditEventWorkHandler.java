@@ -48,6 +48,10 @@ public class PictureEditEventWorkHandler implements WorkHandler<PictureEditEvent
             case EDIT_ACTION:
                 pictureEditHandler.handleEditActionMessage(pictureEditRequestMessage, session, user, pictureId);
                 break;
+            case HEARTBEAT:
+                // 心跳只续租编辑锁，不产生广播
+                pictureEditHandler.handleHeartbeatMessage(user, pictureId);
+                break;
             default:
                 // 其他消息类型，返回错误提示
                 PictureEditResponseMessage pictureEditResponseMessage = new PictureEditResponseMessage();
