@@ -22,7 +22,10 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * SSRF 安全的 URL 下载器
@@ -39,7 +42,22 @@ public final class SsrfSafeUrlFetcher {
 
     private static final int CONNECT_TIMEOUT_MS = 5_000;
 
-    private static final int SOCKET_TIMEOUT_MS = 10_000;
+    private static final int SOCKET_TIMEOUT_MS = 8_000;
+
+    /**
+     * 响应体大小上限：10MB，超过直接中断下载
+     */
+    private static final long MAX_RESPONSE_BYTES = 10L * 1024 * 1024;
+
+    /**
+     * 协议白名单：仅允许 http / https（匹配前统一转小写，file、gopher、ftp、dict、jar 等一律拦截）
+     */
+    private static final Set<String> ALLOWED_SCHEMES = new HashSet<>(Arrays.asList("http", "https"));
+
+    /**
+     * 端口白名单：仅允许 80 和 443
+     */
+    private static final Set<Integer> ALLOWED_PORTS = new HashSet<>(Arrays.asList(80, 443));
 
     private static final List<String> ALLOWED_CONTENT_TYPES = Arrays.asList(
             "image/jpeg", "image/jpg", "image/png", "image/webp"
@@ -68,7 +86,7 @@ public final class SsrfSafeUrlFetcher {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件地址格式不正确");
         }
         String scheme = uri.getScheme();
-        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+        if (scheme == null || !ALLOWED_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "仅支持 HTTP 或 HTTPS 协议的文件地址");
         }
         if (StrUtil.isBlank(uri.getHost())) {
@@ -78,10 +96,12 @@ public final class SsrfSafeUrlFetcher {
         if (uri.getUserInfo() != null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件地址格式不正确");
         }
-        // 只允许标准端口，避免探测内网服务端口
-        int port = uri.getPort();
-        if (port != -1 && port != 80 && port != 443) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件地址端口不合法");
+        // 只允许 80/443 端口，未显式指定时按协议取默认端口，避免探测内网服务端口
+        int port = uri.getPort() == -1
+                ? ("https".equalsIgnoreCase(scheme) ? 443 : 80)
+                : uri.getPort();
+        if (!ALLOWED_PORTS.contains(port)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件地址端口不合法，仅支持 80 或 443");
         }
         return uri;
     }
@@ -207,15 +227,17 @@ public final class SsrfSafeUrlFetcher {
     }
 
     /**
-     * 流式写入并限制大小，避免超大文件占满磁盘
+     * 流式写入并限制大小，避免超大响应占用磁盘/内存
      */
     private static void validateAndWrite(HttpEntity entity, File target, long maxBytes) throws IOException {
         if (entity == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件内容为空");
         }
+        // 业务上限与响应体硬上限（10MB）取较小值
+        long limit = Math.min(maxBytes, MAX_RESPONSE_BYTES);
         long contentLength = entity.getContentLength();
-        if (contentLength > 0 && contentLength > maxBytes) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小不能超过 2MB");
+        if (contentLength > 0 && contentLength > limit) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小超过限制");
         }
         long total = 0;
         try (InputStream inputStream = entity.getContent();
@@ -224,8 +246,8 @@ public final class SsrfSafeUrlFetcher {
             int read;
             while ((read = inputStream.read(buffer)) != -1) {
                 total += read;
-                if (total > maxBytes) {
-                    throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小不能超过 2MB");
+                if (total > limit) {
+                    throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小超过限制");
                 }
                 outputStream.write(buffer, 0, read);
             }
