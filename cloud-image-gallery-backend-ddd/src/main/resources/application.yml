@@ -6,19 +6,20 @@ server:
     session:
       cookie:
         max-age: 2592000
-# CORS 来源白名单（逗号分隔）。
-# 代码内置默认值 http://localhost:5173（前端开发地址）；
-# 生产环境请在 application-local.yml 或环境变量中覆盖为实际站点域名。
+# CORS 来源白名单（逗号分隔），生产环境请覆盖为实际站点域名
 app:
   cors:
     allowed-origins: http://localhost:5173
 spring:
   application:
-    name: cloud-image-gallery-backend
+    name: cloud-image-gallery-backend-ddd
+  # 未显式指定 profile 时默认加载 local，即 application-local.yml（本地配置不入库）
+  profiles:
+    default: local
   # 数据库配置
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/cloud_image_gallery
+    url: jdbc:mysql://localhost:3306/cloud_image_gallery?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
     username: root
     password: 123456
   # Redis 配置
@@ -36,33 +37,6 @@ spring:
   servlet:
     multipart:
       max-file-size: 10MB
-  # 空间图片分表
-  shardingsphere:
-    datasource:
-      names: cloud_image_gallery
-      cloud_image_gallery:
-        type: com.zaxxer.hikari.HikariDataSource
-        driver-class-name: com.mysql.cj.jdbc.Driver
-        url: jdbc:mysql://localhost:3306/cloud_image_gallery
-        username: root
-        password: 123456
-    rules:
-      sharding:
-        tables:
-          picture:
-            actual-data-nodes: cloud_image_gallery.picture # 动态分表
-            table-strategy:
-              standard:
-                sharding-column: spaceId
-                sharding-algorithm-name: picture_sharding_algorithm  # 使用自定义分片算法
-        sharding-algorithms:
-          picture_sharding_algorithm:
-            type: CLASS_BASED
-            props:
-              strategy: standard
-              algorithmClassName: com.leisure.gallery.shared.sharding.PictureShardingAlgorithm
-    props:
-      sql-show: true
 mybatis-plus:
   configuration:
     # MyBatis 配置
@@ -73,8 +47,8 @@ mybatis-plus:
     enable-sql-runner: true
     db-config:
       logic-delete-field: isDelete # 全局逻辑删除的实体字段名
-      logic-delete-value: 1 # 逻辑已删除值（默认为 1）
-      logic-not-delete-value: 0 # 逻辑未删除值（默认为 0）
+      logic-delete-value: 1 # 逻辑已删除值
+      logic-not-delete-value: 0 # 逻辑未删除值
 # 接口文档配置
 knife4j:
   enable: true
@@ -86,15 +60,15 @@ knife4j:
         api-rule: package
         api-rule-resources:
           - com.leisure.gallery.interfaces.controller
-## 对象存储配置（需要从腾讯云获取）
-#cos:
-#  client:
-#    host: xxx
-#    secretId: xxx
-#    secretKey: xxx
-#    region: xxx
-#    bucket: xxx
+# 对象存储配置（真实密钥请写入 application-local.yml 或通过环境变量注入）
+cos:
+  client:
+    host: https://your-bucket.cos.ap-guangzhou.myqcloud.com
+    secretId: ${COS_SECRET_ID:placeholder}
+    secretKey: ${COS_SECRET_KEY:placeholder}
+    region: ap-guangzhou
+    bucket: your-bucket
 
-## 阿里云 AI 配置
-#aliYunAi:
-#  apiKey: xxx
+# 阿里云百炼（AI 扩图）API Key（真实值请写入 application-local.yml 或通过环境变量注入）
+aliYunAi:
+  apiKey: ${ALIYUN_AI_API_KEY:placeholder}
