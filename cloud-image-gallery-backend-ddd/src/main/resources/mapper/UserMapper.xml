@@ -4,7 +4,7 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.leisure.gallery.infrastructure.mapper.UserMapper">
 
-    <resultMap id="BaseResultMap" type="com.leisure.gallery.domain.user.entity.User">
+    <resultMap id="BaseResultMap" type="com.leisure.gallery.infrastructure.persistence.dataobject.UserDO">
             <id property="id" column="id" jdbcType="BIGINT"/>
             <result property="userAccount" column="userAccount" jdbcType="VARCHAR"/>
             <result property="userPassword" column="userPassword" jdbcType="VARCHAR"/>

@@ -5,11 +5,15 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.leisure.gallery.domain.picture.entity.Picture;
 import com.leisure.gallery.domain.picture.repository.PictureRepository;
 import com.leisure.gallery.domain.picture.service.PictureDomainService;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchEditCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchFetchCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureReviewCommand;
 import com.leisure.gallery.domain.picture.valueobject.PictureReviewStatusEnum;
+import com.leisure.gallery.domain.picture.valueobject.PictureUploadCommand;
+import com.leisure.gallery.domain.space.entity.Space;
 import com.leisure.gallery.domain.space.repository.SpaceRepository;
 import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.infrastructure.api.CosManager;
@@ -19,43 +23,38 @@ import com.leisure.gallery.infrastructure.api.aliyunai.model.CreateOutPaintingTa
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
 import com.leisure.gallery.infrastructure.exception.ThrowUtils;
-import com.leisure.gallery.infrastructure.utils.ColorSimilarUtils;
-import com.leisure.gallery.infrastructure.utils.ColorTransformUtils;
-import com.leisure.gallery.interfaces.dto.picture.*;
-import com.leisure.gallery.interfaces.vo.picture.PictureVO;
 import com.leisure.gallery.infrastructure.manager.upload.FilePictureUpload;
 import com.leisure.gallery.infrastructure.manager.upload.PictureUploadTemplate;
 import com.leisure.gallery.infrastructure.manager.upload.UrlPictureUpload;
 import com.leisure.gallery.infrastructure.manager.upload.model.dto.file.UploadPictureResult;
-import com.leisure.gallery.domain.space.entity.Space;
-import com.leisure.gallery.shared.utils.SqlSortUtils;
+import com.leisure.gallery.infrastructure.utils.ColorSimilarUtils;
+import com.leisure.gallery.infrastructure.utils.ColorTransformUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
-import java.awt.*;
+import java.awt.Color;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
-import java.util.*;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * @author leisure
- * @description 针对表【picture(图片)】的数据库操作Service实现
- * @createDate 2024-12-11 20:45:51
+ * 图片领域服务实现
  */
 @Slf4j
 @Service
-public class PictureDomainServiceImpl
-        implements PictureDomainService {
+public class PictureDomainServiceImpl implements PictureDomainService {
 
     @Resource
     private PictureRepository pictureRepository;
@@ -69,7 +68,7 @@ public class PictureDomainServiceImpl
     @Resource
     private UrlPictureUpload urlPictureUpload;
 
-    @Autowired
+    @Resource
     private CosManager cosManager;
 
     @Resource
@@ -79,19 +78,15 @@ public class PictureDomainServiceImpl
     private AliYunAiApi aliYunAiApi;
 
     @Override
-    public PictureVO uploadPicture(Object inputSource, PictureUploadRequest pictureUploadRequest, User loginUser) {
+    public Picture uploadPicture(Object inputSource, PictureUploadCommand command, User loginUser) {
         // 校验参数
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        ThrowUtils.throwIf(command == null, ErrorCode.PARAMS_ERROR);
         // 校验空间是否存在
-        Long spaceId = pictureUploadRequest.getSpaceId();
+        Long spaceId = command.getSpaceId();
         if (spaceId != null) {
             Space space = spaceRepository.getById(spaceId);
             ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
-            // 改为使用统一的权限校验
-//            // 校验是否有空间的权限，仅空间管理员才能上传
-//            if (!loginUser.getId().equals(space.getUserId())) {
-//                throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间权限");
-//            }
             // 校验额度
             if (space.getTotalCount() >= space.getMaxCount()) {
                 throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间条数不足");
@@ -101,20 +96,12 @@ public class PictureDomainServiceImpl
             }
         }
         // 判断是新增还是更新
-        Long pictureId = null;
+        Long pictureId = command.getId();
         Picture oldPicture = null;
-        if (pictureUploadRequest != null) {
-            pictureId = pictureUploadRequest.getId();
-        }
         // 如果是更新，判断图片是否存在
         if (pictureId != null) {
             oldPicture = pictureRepository.getById(pictureId);
             ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR, "图片不存在");
-            // 改为使用统一的权限校验
-//            // 仅本人或管理员可编辑图片
-//            if (!oldPicture.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
-//                throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
-//            }
             // 校验空间是否一致
             // 没传 spaceId，则复用原有图片的 spaceId（这样也兼容了公共图库）
             if (spaceId == null) {
@@ -129,7 +116,7 @@ public class PictureDomainServiceImpl
             }
         }
         // 上传图片，得到图片信息
-        // 按照用户 id 划分目录 => 按照空间划分目录
+        // 按照空间划分目录
         String uploadPathPrefix;
         if (spaceId == null) {
             // 公共图库
@@ -146,13 +133,13 @@ public class PictureDomainServiceImpl
         UploadPictureResult uploadPictureResult = pictureUploadTemplate.uploadPicture(inputSource, uploadPathPrefix);
         // 构造要入库的图片信息
         Picture picture = new Picture();
-        picture.setSpaceId(spaceId); // 指定空间 id
+        picture.setSpaceId(spaceId);
         picture.setUrl(uploadPictureResult.getUrl());
         picture.setThumbnailUrl(uploadPictureResult.getThumbnailUrl());
         // 支持外层传递图片名称
         String picName = uploadPictureResult.getPicName();
-        if (pictureUploadRequest != null && StrUtil.isNotBlank(pictureUploadRequest.getPicName())) {
-            picName = pictureUploadRequest.getPicName();
+        if (StrUtil.isNotBlank(command.getPicName())) {
+            picName = command.getPicName();
         }
         picture.setName(picName);
         picture.setPicSize(uploadPictureResult.getPicSize());
@@ -160,16 +147,13 @@ public class PictureDomainServiceImpl
         picture.setPicHeight(uploadPictureResult.getPicHeight());
         picture.setPicScale(uploadPictureResult.getPicScale());
         picture.setPicFormat(uploadPictureResult.getPicFormat());
-//        picture.setPicColor(uploadPictureResult.getPicColor());
         // 转换为标准颜色
         picture.setPicColor(ColorTransformUtils.getStandardColor(uploadPictureResult.getPicColor()));
         picture.setUserId(loginUser.getId());
         // 补充审核参数
         this.fillReviewParams(picture, loginUser);
-        // 操作数据库
-        // 如果 pictureId 不为空，表示更新，否则是新增
+        // 如果 pictureId 不为空，表示更新
         if (pictureId != null) {
-            // 如果是更新，需要补充 id 和编辑时间
             picture.setId(pictureId);
             picture.setEditTime(new Date());
         }
@@ -177,7 +161,6 @@ public class PictureDomainServiceImpl
         Long finalSpaceId = spaceId;
         Picture finalOldPicture = oldPicture;
         transactionTemplate.execute(status -> {
-            // 插入数据
             boolean result = pictureRepository.saveOrUpdate(picture);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
             if (finalSpaceId != null) {
@@ -193,114 +176,35 @@ public class PictureDomainServiceImpl
             }
             return picture;
         });
-        // 可自行实现，如果是更新，可以清理图片资源
-        // this.clearPictureFile(oldPicture);
-        return PictureVO.objToVo(picture);
+        return picture;
     }
 
     @Override
-    public QueryWrapper<Picture> getQueryWrapper(PictureQueryRequest pictureQueryRequest) {
-        QueryWrapper<Picture> queryWrapper = new QueryWrapper<>();
-        if (pictureQueryRequest == null) {
-            return queryWrapper;
-        }
-        // 从对象中取值
-        Long id = pictureQueryRequest.getId();
-        String name = pictureQueryRequest.getName();
-        String introduction = pictureQueryRequest.getIntroduction();
-        String category = pictureQueryRequest.getCategory();
-        List<String> tags = pictureQueryRequest.getTags();
-        Long picSize = pictureQueryRequest.getPicSize();
-        Integer picWidth = pictureQueryRequest.getPicWidth();
-        Integer picHeight = pictureQueryRequest.getPicHeight();
-        Double picScale = pictureQueryRequest.getPicScale();
-        String picFormat = pictureQueryRequest.getPicFormat();
-        String searchText = pictureQueryRequest.getSearchText();
-        Long userId = pictureQueryRequest.getUserId();
-        Integer reviewStatus = pictureQueryRequest.getReviewStatus();
-        String reviewMessage = pictureQueryRequest.getReviewMessage();
-        Long reviewerId = pictureQueryRequest.getReviewerId();
-        Long spaceId = pictureQueryRequest.getSpaceId();
-        Date startEditTime = pictureQueryRequest.getStartEditTime();
-        Date endEditTime = pictureQueryRequest.getEndEditTime();
-        boolean nullSpaceId = pictureQueryRequest.isNullSpaceId();
-        String sortField = pictureQueryRequest.getSortField();
-        String sortOrder = pictureQueryRequest.getSortOrder();
-        // 从多字段中搜索
-        if (StrUtil.isNotBlank(searchText)) {
-            // 需要拼接查询条件
-            // and (name like "%xxx%" or introduction like "%xxx%")
-            queryWrapper.and(
-                    qw -> qw.like("name", searchText)
-                            .or()
-                            .like("introduction", searchText)
-            );
-        }
-        queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
-        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "userId", userId);
-        queryWrapper.eq(ObjUtil.isNotEmpty(spaceId), "spaceId", spaceId);
-        queryWrapper.isNull(nullSpaceId, "spaceId");
-        queryWrapper.like(StrUtil.isNotBlank(name), "name", name);
-        queryWrapper.like(StrUtil.isNotBlank(introduction), "introduction", introduction);
-        queryWrapper.like(StrUtil.isNotBlank(picFormat), "picFormat", picFormat);
-        queryWrapper.like(StrUtil.isNotBlank(reviewMessage), "reviewMessage", reviewMessage);
-        queryWrapper.eq(StrUtil.isNotBlank(category), "category", category);
-        queryWrapper.eq(ObjUtil.isNotEmpty(picWidth), "picWidth", picWidth);
-        queryWrapper.eq(ObjUtil.isNotEmpty(picHeight), "picHeight", picHeight);
-        queryWrapper.eq(ObjUtil.isNotEmpty(picSize), "picSize", picSize);
-        queryWrapper.eq(ObjUtil.isNotEmpty(picScale), "picScale", picScale);
-        queryWrapper.eq(ObjUtil.isNotEmpty(reviewStatus), "reviewStatus", reviewStatus);
-        queryWrapper.eq(ObjUtil.isNotEmpty(reviewerId), "reviewerId", reviewerId);
-        // >= startEditTime
-        queryWrapper.ge(ObjUtil.isNotEmpty(startEditTime), "editTime", startEditTime);
-        // < endEditTime
-        queryWrapper.lt(ObjUtil.isNotEmpty(endEditTime), "editTime", endEditTime);
-        // JSON 数组查询
-        if (CollUtil.isNotEmpty(tags)) {
-            /* and (tag like "%\"Java\"%" and like "%\"Python\"%") */
-            for (String tag : tags) {
-                queryWrapper.like("tags", "\"" + tag + "\"");
-            }
-        }
-        // 排序（仅允许白名单字段，防止 SQL 注入）
-        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.PICTURE_SORT_FIELDS);
-        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
-        return queryWrapper;
-    }
-
-    @Override
-    public void doPictureReview(PictureReviewRequest pictureReviewRequest, User loginUser) {
+    public void doPictureReview(PictureReviewCommand command, User loginUser) {
         // 1. 校验参数
-        ThrowUtils.throwIf(pictureReviewRequest == null, ErrorCode.PARAMS_ERROR);
-        Long id = pictureReviewRequest.getId();
-        Integer reviewStatus = pictureReviewRequest.getReviewStatus();
+        ThrowUtils.throwIf(command == null, ErrorCode.PARAMS_ERROR);
+        Long id = command.getId();
+        Integer reviewStatus = command.getReviewStatus();
         PictureReviewStatusEnum reviewStatusEnum = PictureReviewStatusEnum.getEnumByValue(reviewStatus);
-        String reviewMessage = pictureReviewRequest.getReviewMessage();
         if (id == null || reviewStatusEnum == null || PictureReviewStatusEnum.REVIEWING.equals(reviewStatusEnum)) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
         // 2. 判断图片是否存在
         Picture oldPicture = pictureRepository.getById(id);
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 3. 校验审核状态是否重复，已是改状态
+        // 3. 校验审核状态是否重复，已是该状态
         if (oldPicture.getReviewStatus().equals(reviewStatus)) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "请勿重复审核");
         }
         // 4. 数据库操作
         Picture updatePicture = new Picture();
-        BeanUtil.copyProperties(pictureReviewRequest, updatePicture);
+        BeanUtil.copyProperties(command, updatePicture);
         updatePicture.setReviewerId(loginUser.getId());
         updatePicture.setReviewTime(new Date());
         boolean result = pictureRepository.updateById(updatePicture);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
     }
 
-    /**
-     * 填充审核参数
-     *
-     * @param picture
-     * @param loginUser
-     */
     @Override
     public void fillReviewParams(Picture picture, User loginUser) {
         if (loginUser.isAdmin()) {
@@ -316,13 +220,13 @@ public class PictureDomainServiceImpl
     }
 
     @Override
-    public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser) {
+    public Integer uploadPictureByBatch(PictureBatchFetchCommand command, User loginUser) {
         // 校验参数
-        String searchText = pictureUploadByBatchRequest.getSearchText();
-        Integer count = pictureUploadByBatchRequest.getCount();
+        String searchText = command.getSearchText();
+        Integer count = command.getCount();
         ThrowUtils.throwIf(count == null || count <= 0 || count > 30, ErrorCode.PARAMS_ERROR, "抓取数量必须在 1 ~ 30 之间");
         // 名称前缀默认等于搜索关键词
-        String namePrefix = pictureUploadByBatchRequest.getNamePrefix();
+        String namePrefix = command.getNamePrefix();
         if (StrUtil.isBlank(namePrefix)) {
             namePrefix = searchText;
         }
@@ -350,18 +254,17 @@ public class PictureDomainServiceImpl
                 continue;
             }
             // 处理图片的地址，防止转义或者和对象存储冲突的问题
-            // example.com?foo=bar，应该只保留 example.com
             int questionMarkIndex = fileUrl.indexOf("?");
             if (questionMarkIndex > -1) {
                 fileUrl = fileUrl.substring(0, questionMarkIndex);
             }
             // 上传图片
-            PictureUploadRequest pictureUploadRequest = new PictureUploadRequest();
-            pictureUploadRequest.setFileUrl(fileUrl);
-            pictureUploadRequest.setPicName(namePrefix + (uploadCount + 1));
+            PictureUploadCommand uploadCommand = new PictureUploadCommand();
+            uploadCommand.setFileUrl(fileUrl);
+            uploadCommand.setPicName(namePrefix + (uploadCount + 1));
             try {
-                PictureVO pictureVO = this.uploadPicture(fileUrl, pictureUploadRequest, loginUser);
-                log.info("图片上传成功，id = {}", pictureVO.getId());
+                Picture picture = this.uploadPicture(fileUrl, uploadCommand, loginUser);
+                log.info("图片上传成功，id = {}", picture.getId());
                 uploadCount++;
             } catch (Exception e) {
                 log.error("图片上传失败", e);
@@ -377,11 +280,9 @@ public class PictureDomainServiceImpl
     @Async
     @Override
     public void clearPictureFile(Picture oldPicture) {
-        // 判断改图片是否被多条记录使用
+        // 判断该图片是否被多条记录使用
         String pictureUrl = oldPicture.getUrl();
-        long count = pictureRepository.lambdaQuery()
-                .eq(Picture::getUrl, pictureUrl)
-                .count();
+        long count = pictureRepository.countByUrl(pictureUrl);
         // 有不止一条记录用到了该图片，不清理
         if (count > 1) {
             return;
@@ -402,11 +303,8 @@ public class PictureDomainServiceImpl
         // 判断是否存在
         Picture oldPicture = pictureRepository.getById(pictureId);
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 校验权限，已经改为使用注解鉴权
-//        checkPictureAuth(loginUser, oldPicture);
         // 开启事务
         transactionTemplate.execute(status -> {
-            // 操作数据库
             boolean result = pictureRepository.removeById(pictureId);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
             // 更新空间的使用额度，释放额度（公共图库图片没有 spaceId，跳过额度回补）
@@ -431,8 +329,6 @@ public class PictureDomainServiceImpl
         long id = picture.getId();
         Picture oldPicture = pictureRepository.getById(id);
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 校验权限，已经改为使用注解鉴权
-//        checkPictureAuth(loginUser, oldPicture);
         // 补充审核参数
         this.fillReviewParams(picture, loginUser);
         // 操作数据库
@@ -458,7 +354,7 @@ public class PictureDomainServiceImpl
     }
 
     @Override
-    public List<PictureVO> searchPictureByColor(Long spaceId, String picColor, User loginUser) {
+    public List<Picture> searchPictureByColor(Long spaceId, String picColor, User loginUser) {
         // 1. 校验参数
         ThrowUtils.throwIf(spaceId == null || StrUtil.isBlank(picColor), ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
@@ -469,18 +365,14 @@ public class PictureDomainServiceImpl
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间访问权限");
         }
         // 3. 查询该空间下的所有图片（必须要有主色调）
-        List<Picture> pictureList = pictureRepository.lambdaQuery()
-                .eq(Picture::getSpaceId, spaceId)
-                .isNotNull(Picture::getPicColor)
-                .list();
-        // 如果没有图片，直接返回空列表
+        List<Picture> pictureList = pictureRepository.listBySpaceIdWithColor(spaceId);
         if (CollUtil.isEmpty(pictureList)) {
             return new ArrayList<>();
         }
         // 将颜色字符串转换为主色调
         Color targetColor = Color.decode(picColor);
-        // 4. 计算相似度并排序
-        List<Picture> sortedPictureList = pictureList.stream()
+        // 4. 计算相似度并排序，取前 12 个
+        return pictureList.stream()
                 .sorted(Comparator.comparingDouble(picture -> {
                     String hexColor = picture.getPicColor();
                     // 没有主色调的图片会默认排序到最后
@@ -488,26 +380,21 @@ public class PictureDomainServiceImpl
                         return Double.MAX_VALUE;
                     }
                     Color pictureColor = Color.decode(hexColor);
-                    // 计算相似度
-                    // 越大越相似
+                    // 越大越相似，取负数实现降序
                     return -ColorSimilarUtils.calculateSimilarity(targetColor, pictureColor);
                 }))
-                .limit(12) // 取前 12 个
-                .collect(Collectors.toList());
-        // 5. 返回结果
-        return sortedPictureList.stream()
-                .map(PictureVO::objToVo)
+                .limit(12)
                 .collect(Collectors.toList());
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void editPictureByBatch(PictureEditByBatchRequest pictureEditByBatchRequest, User loginUser) {
+    public void editPictureByBatch(PictureBatchEditCommand command, User loginUser) {
         // 1. 获取和校验参数
-        List<Long> pictureIdList = pictureEditByBatchRequest.getPictureIdList();
-        Long spaceId = pictureEditByBatchRequest.getSpaceId();
-        String category = pictureEditByBatchRequest.getCategory();
-        List<String> tags = pictureEditByBatchRequest.getTags();
+        List<Long> pictureIdList = command.getPictureIdList();
+        Long spaceId = command.getSpaceId();
+        String category = command.getCategory();
+        List<String> tags = command.getTags();
         ThrowUtils.throwIf(CollUtil.isEmpty(pictureIdList), ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(spaceId == null, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
@@ -518,11 +405,7 @@ public class PictureDomainServiceImpl
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "没有空间访问权限");
         }
         // 3. 查询指定图片（仅选择需要的字段）
-        List<Picture> pictureList = pictureRepository.lambdaQuery()
-                .select(Picture::getId, Picture::getSpaceId)
-                .eq(Picture::getSpaceId, spaceId)
-                .in(Picture::getId, pictureIdList)
-                .list();
+        List<Picture> pictureList = pictureRepository.listByIdsInSpace(pictureIdList, spaceId);
         if (pictureList.isEmpty()) {
             return;
         }
@@ -536,36 +419,31 @@ public class PictureDomainServiceImpl
             }
         });
         // 批量重命名
-        String nameRule = pictureEditByBatchRequest.getNameRule();
-        fillPictureWithNameRule(pictureList, nameRule);
+        fillPictureWithNameRule(pictureList, command.getNameRule());
         // 5. 操作数据库进行批量更新
         boolean result = pictureRepository.updateBatchById(pictureList);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "批量编辑失败");
     }
 
     @Override
-    public CreateOutPaintingTaskResponse createPictureOutPaintingTask(CreatePictureOutPaintingTaskRequest createPictureOutPaintingTaskRequest, User loginUser) {
+    public CreateOutPaintingTaskResponse createPictureOutPaintingTask(long pictureId,
+                                                                      CreateOutPaintingTaskRequest.Parameters parameters,
+                                                                      User loginUser) {
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 获取图片信息
-        Long pictureId = createPictureOutPaintingTaskRequest.getPictureId();
         Picture picture = Optional.ofNullable(pictureRepository.getById(pictureId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND_ERROR, "图片不存在"));
-        // 校验权限，已经改为使用注解鉴权
-//        checkPictureAuth(loginUser, picture);
         // 创建扩图任务
         CreateOutPaintingTaskRequest createOutPaintingTaskRequest = new CreateOutPaintingTaskRequest();
         CreateOutPaintingTaskRequest.Input input = new CreateOutPaintingTaskRequest.Input();
         input.setImageUrl(picture.getUrl());
         createOutPaintingTaskRequest.setInput(input);
-        createOutPaintingTaskRequest.setParameters(createPictureOutPaintingTaskRequest.getParameters());
-        // 创建任务
+        createOutPaintingTaskRequest.setParameters(parameters);
         return aliYunAiApi.createOutPaintingTask(createOutPaintingTaskRequest);
     }
 
     /**
      * nameRule 格式：图片{序号}
-     *
-     * @param pictureList
-     * @param nameRule
      */
     private void fillPictureWithNameRule(List<Picture> pictureList, String nameRule) {
         if (StrUtil.isBlank(nameRule) || CollUtil.isEmpty(pictureList)) {
@@ -583,4 +461,3 @@ public class PictureDomainServiceImpl
         }
     }
 }
-

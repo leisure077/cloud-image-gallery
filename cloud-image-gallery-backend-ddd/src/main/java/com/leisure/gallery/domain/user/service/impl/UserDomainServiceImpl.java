@@ -1,30 +1,22 @@
 package com.leisure.gallery.domain.user.service.impl;
 
-import cn.hutool.core.bean.BeanUtil;
-import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.leisure.gallery.domain.user.constant.UserConstant;
 import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.domain.user.repository.UserRepository;
 import com.leisure.gallery.domain.user.service.UserDomainService;
+import com.leisure.gallery.domain.user.valueobject.UserQuery;
 import com.leisure.gallery.domain.user.valueobject.UserRoleEnum;
+import com.leisure.gallery.domain.user.valueobject.VipCode;
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
-import com.leisure.gallery.interfaces.dto.user.UserQueryRequest;
-import com.leisure.gallery.interfaces.dto.user.VipCode;
-import com.leisure.gallery.interfaces.vo.user.LoginUserVO;
-import com.leisure.gallery.interfaces.vo.user.UserVO;
 import com.leisure.gallery.shared.auth.StpKit;
-import com.leisure.gallery.shared.utils.SqlSortUtils;
 import lombok.extern.slf4j.Slf4j;
-
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -34,17 +26,13 @@ import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Collectors;
 
 /**
- * @author leisure
- * @description 针对表【user(用户)】的数据库操作Service实现
- * @createDate 2024-12-09 20:03:03
+ * 用户领域服务实现
  */
 @Service
 @Slf4j
@@ -71,26 +59,16 @@ public class UserDomainServiceImpl implements UserDomainService {
     @Resource
     private ResourceLoader resourceLoader;
 
-    /**
-     * 用户注册
-     *
-     * @param userAccount   用户账户
-     * @param userPassword  用户密码
-     * @param checkPassword 校验密码
-     * @return
-     */
     @Override
     public long userRegister(String userAccount, String userPassword, String checkPassword) {
-        // 2. 检查用户账号是否和数据库中已有的重复
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("userAccount", userAccount);
-        long count = userRepository.getBaseMapper().selectCount(queryWrapper);
+        // 1. 检查用户账号是否和数据库中已有的重复
+        long count = userRepository.countByAccount(userAccount);
         if (count > 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "账号重复");
         }
-        // 3. 密码一定要加密
+        // 2. 密码一定要加密
         String encryptPassword = getEncryptPassword(userPassword);
-        // 4. 插入数据到数据库中
+        // 3. 插入数据到数据库中
         User user = new User();
         user.setUserAccount(userAccount);
         user.setUserPassword(encryptPassword);
@@ -104,29 +82,24 @@ public class UserDomainServiceImpl implements UserDomainService {
     }
 
     @Override
-    public LoginUserVO userLogin(String userAccount, String userPassword, HttpServletRequest request) {
-        // 2. 按账号查询数据库中的用户，密码在内存中校验
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("userAccount", userAccount);
-        User user = userRepository.getBaseMapper().selectOne(queryWrapper);
+    public User userLogin(String userAccount, String userPassword, HttpServletRequest request) {
+        // 1. 按账号查询数据库中的用户，密码在内存中校验
+        User user = userRepository.getByAccount(userAccount);
         // 不存在或密码不匹配，抛异常
         if (user == null || !matchesAndUpgradePassword(user, userPassword)) {
             log.info("user login failed, userAccount cannot match userPassword");
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "用户不存在或者密码错误");
         }
-        // 4. 保存用户的登录态
+        // 2. 保存用户的登录态
         request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, user);
         // 记录用户登录态到 Sa-token，便于空间鉴权时使用，注意保证该用户信息与 SpringSession 中的信息过期时间一致
         StpKit.SPACE.login(user.getId());
         StpKit.SPACE.getSession().set(UserConstant.USER_LOGIN_STATE, user);
-        return this.getLoginUserVO(user);
+        return user;
     }
 
     /**
      * 获取加密后的密码（BCrypt，每次生成随机盐）
-     *
-     * @param userPassword 用户密码
-     * @return 加密后的密码
      */
     @Override
     public String getEncryptPassword(String userPassword) {
@@ -136,10 +109,6 @@ public class UserDomainServiceImpl implements UserDomainService {
     /**
      * 校验密码，并兼容存量 MD5 密码：
      * 存量用户（MD5 + 固定盐）登录成功后，透明升级为 BCrypt 存储
-     *
-     * @param user        数据库中的用户
-     * @param rawPassword 用户传入的明文密码
-     * @return 密码是否匹配
      */
     private boolean matchesAndUpgradePassword(User user, String rawPassword) {
         String storedPassword = user.getUserPassword();
@@ -164,9 +133,6 @@ public class UserDomainServiceImpl implements UserDomainService {
 
     /**
      * 旧版本加密算法（MD5 + 固定盐），仅用于存量用户登录时的兼容校验
-     *
-     * @param userPassword 用户密码
-     * @return 加密后的密码
      */
     private String getLegacyMd5Password(String userPassword) {
         final String SALT = "gallery";
@@ -190,19 +156,15 @@ public class UserDomainServiceImpl implements UserDomainService {
      * 校验兑换码并标记为已使用
      */
     private VipCode validateAndMarkVipCode(String vipCode) {
-        fileLock.lock(); // 加锁保证文件操作原子性
+        fileLock.lock();
         try {
-            // 读取兑换码文件
             JSONArray jsonArray = readVipCodeFile();
-            // 查找匹配的未使用兑换码
             List<VipCode> codes = JSONUtil.toList(jsonArray, VipCode.class);
             VipCode target = codes.stream()
                     .filter(code -> code.getCode().equals(vipCode) && !code.isHasUsed())
                     .findFirst()
                     .orElseThrow(() -> new BusinessException(ErrorCode.PARAMS_ERROR, "无效的兑换码"));
-            // 标记为已使用
             target.setHasUsed(true);
-            // 写回文件
             writeVipCodeFile(JSONUtil.parseArray(codes));
             return target;
         } finally {
@@ -243,13 +205,11 @@ public class UserDomainServiceImpl implements UserDomainService {
     private void updateUserVipInfo(User user, String usedVipCode) {
         // 计算过期时间（当前时间 + 1 年）
         Date expireTime = DateUtil.offsetMonth(new Date(), 12);
-        // 构建更新对象
         User updateUser = new User();
         updateUser.setId(user.getId());
-        updateUser.setVipExpireTime(expireTime); // 设置过期时间
-        updateUser.setVipCode(usedVipCode);     // 记录使用的兑换码
-        updateUser.setUserRole(VIP_ROLE);       // 修改用户角色
-        // 执行更新
+        updateUser.setVipExpireTime(expireTime);
+        updateUser.setVipCode(usedVipCode);
+        updateUser.setUserRole(VIP_ROLE);
         boolean updated = userRepository.updateById(updateUser);
         if (!updated) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "开通会员失败，操作数据库失败");
@@ -258,13 +218,12 @@ public class UserDomainServiceImpl implements UserDomainService {
 
     @Override
     public User getLoginUser(HttpServletRequest request) {
-        // 判断是否已经登录
         Object userObj = request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE);
         User currentUser = (User) userObj;
         if (currentUser == null || currentUser.getId() == null) {
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
         }
-        // 从数据库中查询（追求性能的话可以注释，直接返回上述结果）
+        // 从数据库中查询，保证信息最新
         Long userId = currentUser.getId();
         currentUser = userRepository.getById(userId);
         if (currentUser == null) {
@@ -273,57 +232,8 @@ public class UserDomainServiceImpl implements UserDomainService {
         return currentUser;
     }
 
-    /**
-     * 获取脱敏类的用户信息
-     *
-     * @param user 用户
-     * @return 脱敏后的用户信息
-     */
-    @Override
-    public LoginUserVO getLoginUserVO(User user) {
-        if (user == null) {
-            return null;
-        }
-        LoginUserVO loginUserVO = new LoginUserVO();
-        BeanUtil.copyProperties(user, loginUserVO);
-        return loginUserVO;
-    }
-
-    /**
-     * 获得脱敏后的用户信息
-     *
-     * @param user
-     * @return
-     */
-    @Override
-    public UserVO getUserVO(User user) {
-        if (user == null) {
-            return null;
-        }
-        UserVO userVO = new UserVO();
-        BeanUtil.copyProperties(user, userVO);
-        return userVO;
-    }
-
-    /**
-     * 获取脱敏后的用户列表
-     *
-     * @param userList
-     * @return
-     */
-    @Override
-    public List<UserVO> getUserVOList(List<User> userList) {
-        if (CollUtil.isEmpty(userList)) {
-            return new ArrayList<>();
-        }
-        return userList.stream()
-                .map(this::getUserVO)
-                .collect(Collectors.toList());
-    }
-
     @Override
     public boolean userLogout(HttpServletRequest request) {
-        // 判断是否已经登录
         Object userObj = request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE);
         if (userObj == null) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "未登录");
@@ -339,37 +249,8 @@ public class UserDomainServiceImpl implements UserDomainService {
     }
 
     @Override
-    public QueryWrapper<User> getQueryWrapper(UserQueryRequest userQueryRequest) {
-        if (userQueryRequest == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "请求参数为空");
-        }
-        Long id = userQueryRequest.getId();
-        String userName = userQueryRequest.getUserName();
-        String userAccount = userQueryRequest.getUserAccount();
-        String userProfile = userQueryRequest.getUserProfile();
-        String userRole = userQueryRequest.getUserRole();
-        String sortField = userQueryRequest.getSortField();
-        String sortOrder = userQueryRequest.getSortOrder();
-        QueryWrapper<User> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq(ObjUtil.isNotNull(id), "id", id);
-        queryWrapper.eq(StrUtil.isNotBlank(userRole), "userRole", userRole);
-        queryWrapper.like(StrUtil.isNotBlank(userAccount), "userAccount", userAccount);
-        queryWrapper.like(StrUtil.isNotBlank(userName), "userName", userName);
-        queryWrapper.like(StrUtil.isNotBlank(userProfile), "userProfile", userProfile);
-        // 排序（仅允许白名单字段，防止 SQL 注入）
-        String safeSortField = SqlSortUtils.validateSortField(sortField, SqlSortUtils.USER_SORT_FIELDS);
-        queryWrapper.orderBy(safeSortField != null, SqlSortUtils.isAscend(sortOrder), safeSortField);
-        return queryWrapper;
-    }
-
-    @Override
-    public Boolean removeById(Long id) {
-        return userRepository.removeById(id);
-    }
-
-    @Override
-    public boolean updateById(User user) {
-        return userRepository.updateById(user);
+    public Page<User> page(Page<User> userPage, UserQuery query) {
+        return userRepository.page(userPage, query);
     }
 
     @Override
@@ -378,21 +259,22 @@ public class UserDomainServiceImpl implements UserDomainService {
     }
 
     @Override
-    public Page<User> page(Page<User> userPage, QueryWrapper<User> queryWrapper) {
-        return userRepository.page(userPage, queryWrapper);
+    public List<User> listByIds(Collection<Long> ids) {
+        return userRepository.listByIds(ids);
     }
 
     @Override
-    public List<User> listByIds(Set<Long> userIdSet) {
-        return userRepository.listByIds(userIdSet);
+    public boolean saveUser(User user) {
+        return userRepository.save(user);
     }
 
     @Override
-    public boolean saveUser(User userEntity) {
-        return userRepository.save(userEntity);
+    public boolean removeById(Long id) {
+        return userRepository.removeById(id);
+    }
+
+    @Override
+    public boolean updateById(User user) {
+        return userRepository.updateById(user);
     }
 }
-
-
-
-

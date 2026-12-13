@@ -5,6 +5,7 @@ import cn.hutool.core.util.URLUtil;
 import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpStatus;
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
@@ -54,14 +55,14 @@ public class GetImagePageUrlApi {
             // 解析响应
             // {"status":0,"msg":"Success","data":{"url":"https://graph.baidu.com/sc","sign":"1262fe97cd54acd88139901734784257"}}
             String body = httpResponse.body();
-            Map<String, Object> result = JSONUtil.toBean(body, Map.class);
+            JSONObject result = JSONUtil.parseObj(body);
             // 3. 处理响应结果
-            if (result == null || !Integer.valueOf(0).equals(result.get("status"))) {
+            if (!Integer.valueOf(0).equals(result.get("status"))) {
                 throw new BusinessException(ErrorCode.OPERATION_ERROR, "接口调用失败");
             }
-            Map<String, Object> data = (Map<String, Object>) result.get("data");
+            JSONObject data = result.getJSONObject("data");
             // 对 URL 进行解码
-            String rawUrl = (String) data.get("url");
+            String rawUrl = data.getStr("url");
             String searchResultUrl = URLUtil.decode(rawUrl, StandardCharsets.UTF_8);
             // 如果 URL 为空
             if (StrUtil.isBlank(searchResultUrl)) {

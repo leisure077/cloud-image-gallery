@@ -1,125 +1,84 @@
 package com.leisure.gallery.domain.picture.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.extension.service.IService;
 import com.leisure.gallery.domain.picture.entity.Picture;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchEditCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchFetchCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureReviewCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureUploadCommand;
 import com.leisure.gallery.domain.user.entity.User;
+import com.leisure.gallery.infrastructure.api.aliyunai.model.CreateOutPaintingTaskRequest;
 import com.leisure.gallery.infrastructure.api.aliyunai.model.CreateOutPaintingTaskResponse;
-import com.leisure.gallery.interfaces.dto.picture.*;
-import com.leisure.gallery.interfaces.vo.picture.PictureVO;
 
-import javax.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**
- * @author leisure
- * @description 针对表【picture(图片)】的数据库操作Service
- * @createDate 2024-12-11 20:45:51
+ * 图片领域服务
+ * <p>
+ * 入参只使用领域对象，不感知 interfaces 层的 DTO / VO
  */
 public interface PictureDomainService {
 
     /**
-     * 上传图片
+     * 上传图片（新增或覆盖）
      *
-     * @param inputSource          文件输入源
-     * @param pictureUploadRequest
-     * @param loginUser
-     * @return
+     * @param inputSource 文件输入源（MultipartFile 或 url 字符串）
+     * @param command     上传命令
+     * @param loginUser   当前登录用户
+     * @return 上传后的图片领域对象
      */
-    PictureVO uploadPicture(Object inputSource,
-                            PictureUploadRequest pictureUploadRequest,
-                            User loginUser);
-
-    /**
-     * 获取查询对象
-     *
-     * @param pictureQueryRequest
-     * @return
-     */
-    QueryWrapper<Picture> getQueryWrapper(PictureQueryRequest pictureQueryRequest);
-
+    Picture uploadPicture(Object inputSource, PictureUploadCommand command, User loginUser);
 
     /**
      * 图片审核
-     *
-     * @param pictureReviewRequest
-     * @param loginUser
      */
-    void doPictureReview(PictureReviewRequest pictureReviewRequest, User loginUser);
+    void doPictureReview(PictureReviewCommand command, User loginUser);
 
     /**
      * 填充审核参数
-     *
-     * @param picture
-     * @param loginUser
      */
     void fillReviewParams(Picture picture, User loginUser);
 
     /**
      * 批量抓取和创建图片
      *
-     * @param pictureUploadByBatchRequest
-     * @param loginUser
      * @return 成功创建的图片数
      */
-    Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest,
-                                 User loginUser);
+    Integer uploadPictureByBatch(PictureBatchFetchCommand command, User loginUser);
 
     /**
      * 清理图片文件
-     *
-     * @param oldPicture
      */
     void clearPictureFile(Picture oldPicture);
 
     /**
      * 删除图片
-     *
-     * @param pictureId
-     * @param loginUser
      */
     void deletePicture(long pictureId, User loginUser);
 
     /**
      * 编辑图片
-     *
-     * @param picture
-     * @param loginUser
      */
     void editPicture(Picture picture, User loginUser);
 
     /**
      * 校验空间图片的权限
-     *
-     * @param loginUser
-     * @param picture
      */
     void checkPictureAuth(User loginUser, Picture picture);
 
     /**
      * 根据颜色搜索图片
-     *
-     * @param spaceId
-     * @param picColor
-     * @param loginUser
-     * @return
      */
-    List<PictureVO> searchPictureByColor(Long spaceId, String picColor, User loginUser);
+    List<Picture> searchPictureByColor(Long spaceId, String picColor, User loginUser);
 
     /**
      * 批量编辑图片
-     *
-     * @param pictureEditByBatchRequest
-     * @param loginUser
      */
-    void editPictureByBatch(PictureEditByBatchRequest pictureEditByBatchRequest, User loginUser);
+    void editPictureByBatch(PictureBatchEditCommand command, User loginUser);
 
     /**
-     * 创建扩图任务
-     *
-     * @param createPictureOutPaintingTaskRequest
-     * @param loginUser
+     * 创建 AI 扩图任务
      */
-    CreateOutPaintingTaskResponse createPictureOutPaintingTask(CreatePictureOutPaintingTaskRequest createPictureOutPaintingTaskRequest, User loginUser);
+    CreateOutPaintingTaskResponse createPictureOutPaintingTask(long pictureId,
+                                                              CreateOutPaintingTaskRequest.Parameters parameters,
+                                                              User loginUser);
 }

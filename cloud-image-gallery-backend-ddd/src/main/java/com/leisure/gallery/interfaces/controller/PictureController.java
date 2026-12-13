@@ -1,5 +1,6 @@
 package com.leisure.gallery.interfaces.controller;
 
+import cn.hutool.core.lang.TypeReference;
 import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
@@ -145,13 +146,13 @@ public class PictureController {
         pictureApplicationService.validPicture(picture);
         // 判断是否存在
         long id = pictureUpdateRequest.getId();
-        Picture oldPicture = pictureApplicationService.getById(id);
+        Picture oldPicture = pictureApplicationService.getPictureById(id);
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
         // 补充审核参数
         User loginUser = userApplicationService.getLoginUser(request);
         pictureApplicationService.fillReviewParams(oldPicture, loginUser);
         // 操作数据库
-        boolean result = pictureApplicationService.updateById(picture);
+        boolean result = pictureApplicationService.updatePicture(picture);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }
@@ -164,7 +165,7 @@ public class PictureController {
     public BaseResponse<Picture> getPictureById(long id, HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        Picture picture = pictureApplicationService.getById(id);
+        Picture picture = pictureApplicationService.getPictureById(id);
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
         // 获取封装类
         return ResultUtils.success(picture);
@@ -177,7 +178,7 @@ public class PictureController {
     public BaseResponse<PictureVO> getPictureVOById(long id, HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        Picture picture = pictureApplicationService.getById(id);
+        Picture picture = pictureApplicationService.getPictureById(id);
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
         // 空间权限校验
         Long spaceId = picture.getSpaceId();
@@ -188,7 +189,7 @@ public class PictureController {
             // 已经改为使用注解鉴权
             // User loginUser = userService.getLoginUser(request);
             // pictureService.checkPictureAuth(loginUser, picture);
-            space = spaceApplicationService.getById(spaceId);
+            space = spaceApplicationService.getSpaceById(spaceId);
             ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
         }
         // 获取权限列表
@@ -209,8 +210,7 @@ public class PictureController {
         long current = pictureQueryRequest.getCurrent();
         long size = pictureQueryRequest.getPageSize();
         // 查询数据库
-        Page<Picture> picturePage = pictureApplicationService.page(new Page<>(current, size),
-                pictureApplicationService.getQueryWrapper(pictureQueryRequest));
+        Page<Picture> picturePage = pictureApplicationService.pagePictures(pictureQueryRequest);
         return ResultUtils.success(picturePage);
     }
 
@@ -244,8 +244,7 @@ public class PictureController {
 //            }
         }
         // 查询数据库
-        Page<Picture> picturePage = pictureApplicationService.page(new Page<>(current, size),
-                pictureApplicationService.getQueryWrapper(pictureQueryRequest));
+        Page<Picture> picturePage = pictureApplicationService.pagePictures(pictureQueryRequest);
         // 获取封装类
         return ResultUtils.success(pictureApplicationService.getPictureVOPage(picturePage, request));
     }
@@ -272,7 +271,8 @@ public class PictureController {
         String cachedValue = LOCAL_CACHE.getIfPresent(cacheKey);
         if (cachedValue != null) {
             // 如果缓存命中，返回结果
-            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, Page.class);
+            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, new TypeReference<Page<PictureVO>>() {
+            }, false);
             return ResultUtils.success(cachedPage);
         }
         // 2. 本地缓存未命中，查询 Redis 分布式缓存
@@ -281,12 +281,12 @@ public class PictureController {
         if (cachedValue != null) {
             // 如果缓存命中，更新本地缓存，返回结果
             LOCAL_CACHE.put(cacheKey, cachedValue);
-            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, Page.class);
+            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, new TypeReference<Page<PictureVO>>() {
+            }, false);
             return ResultUtils.success(cachedPage);
         }
         // 3. 查询数据库
-        Page<Picture> picturePage = pictureApplicationService.page(new Page<>(current, size),
-                pictureApplicationService.getQueryWrapper(pictureQueryRequest));
+        Page<Picture> picturePage = pictureApplicationService.pagePictures(pictureQueryRequest);
         Page<PictureVO> pictureVOPage = pictureApplicationService.getPictureVOPage(picturePage, request);
         // 4. 更新缓存
         // 更新 Redis 缓存
@@ -360,7 +360,7 @@ public class PictureController {
         ThrowUtils.throwIf(searchPictureByPictureRequest == null, ErrorCode.PARAMS_ERROR);
         Long pictureId = searchPictureByPictureRequest.getPictureId();
         ThrowUtils.throwIf(pictureId == null || pictureId <= 0, ErrorCode.PARAMS_ERROR);
-        Picture picture = pictureApplicationService.getById(pictureId);
+        Picture picture = pictureApplicationService.getPictureById(pictureId);
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
         List<ImageSearchResult> resultList = ImageSearchApiFacade.searchImage(picture.getUrl());
         return ResultUtils.success(resultList);

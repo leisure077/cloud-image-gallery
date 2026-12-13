@@ -1,12 +1,24 @@
 package com.leisure.gallery.domain.space.repository;
 
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.leisure.gallery.domain.space.entity.Space;
+import com.leisure.gallery.domain.space.valueobject.SpaceQuery;
+
+import java.util.Collection;
+import java.util.List;
 
 /**
- * 空间仓储
+ * 空间仓储（领域视角）
  */
-public interface SpaceRepository extends IService<Space> {
+public interface SpaceRepository {
+
+    Space getById(long id);
+
+    boolean save(Space space);
+
+    boolean updateById(Space space);
+
+    boolean removeById(long id);
 
     /**
      * 更新空间使用额度（占用/释放总量与总条数）
@@ -19,4 +31,18 @@ public interface SpaceRepository extends IService<Space> {
      * @return 是否更新成功
      */
     boolean updateQuota(long spaceId, long deltaSize, long deltaCount);
+
+    /**
+     * 判断用户是否已创建指定类型的空间
+     */
+    boolean existsByUserIdAndType(Long userId, Integer spaceType);
+
+    Page<Space> page(Page<Space> page, SpaceQuery query);
+
+    List<Space> listByIds(Collection<Long> ids);
+
+    /**
+     * 按使用体积倒序取前 N 个空间
+     */
+    List<Space> listTopByTotalSize(int topN);
 }

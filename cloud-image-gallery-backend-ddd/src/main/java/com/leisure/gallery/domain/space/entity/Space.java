@@ -1,7 +1,6 @@
 package com.leisure.gallery.domain.space.entity;
 
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.annotation.*;
 
 import java.io.Serializable;
 import java.util.Date;
@@ -14,16 +13,13 @@ import com.leisure.gallery.infrastructure.exception.ThrowUtils;
 import lombok.Data;
 
 /**
- * 空间
- * @TableName space
+ * 空间（领域实体，不携带任何持久化框架注解）
  */
-@TableName(value ="space")
 @Data
 public class Space implements Serializable {
     /**
      * id
      */
-    @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
     /**
@@ -84,10 +80,8 @@ public class Space implements Serializable {
     /**
      * 是否删除
      */
-    @TableLogic
     private Integer isDelete;
 
-    @TableField(exist = false)
     private static final long serialVersionUID = 1L;
 
     public void validSpace(boolean add) {

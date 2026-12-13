@@ -96,10 +96,7 @@ public class SpaceUserAuthManager {
                 }
             case TEAM:
                 // 团队空间，查询 SpaceUser 并获取角色和权限
-                SpaceUser spaceUser = spaceUserApplicationService.lambdaQuery()
-                        .eq(SpaceUser::getSpaceId, space.getId())
-                        .eq(SpaceUser::getUserId, loginUser.getId())
-                        .one();
+                SpaceUser spaceUser = spaceUserApplicationService.getSpaceUserBySpaceAndUser(space.getId(), loginUser.getId());
                 if (spaceUser == null) {
                     return new ArrayList<>();
                 } else {

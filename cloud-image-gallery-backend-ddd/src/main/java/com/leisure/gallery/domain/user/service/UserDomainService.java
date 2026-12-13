@@ -1,30 +1,21 @@
 package com.leisure.gallery.domain.user.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.extension.service.IService;
 import com.leisure.gallery.domain.user.entity.User;
-import com.leisure.gallery.interfaces.dto.user.UserQueryRequest;
-import com.leisure.gallery.interfaces.vo.user.LoginUserVO;
-import com.leisure.gallery.interfaces.vo.user.UserVO;
+import com.leisure.gallery.domain.user.valueobject.UserQuery;
 
 import javax.servlet.http.HttpServletRequest;
+import java.util.Collection;
 import java.util.List;
-import java.util.Set;
 
 /**
- * @author leisure
- * @description 针对表【user(用户)】的数据库操作Service
- * @createDate 2024-12-09 20:03:03
+ * 用户领域服务
  */
 public interface UserDomainService {
 
     /**
      * 用户注册
      *
-     * @param userAccount   用户账户
-     * @param userPassword  用户密码
-     * @param checkPassword 校验密码
      * @return 新用户 id
      */
     long userRegister(String userAccount, String userPassword, String checkPassword);
@@ -32,86 +23,42 @@ public interface UserDomainService {
     /**
      * 用户登录
      *
-     * @param userAccount  用户账户
-     * @param userPassword 用户密码
-     * @param request
-     * @return 脱敏后的用户信息
+     * @return 登录用户领域对象
      */
-    LoginUserVO userLogin(String userAccount, String userPassword, HttpServletRequest request);
+    User userLogin(String userAccount, String userPassword, HttpServletRequest request);
 
     /**
      * 获取加密后的密码
-     *
-     * @param userPassword
-     * @return
      */
     String getEncryptPassword(String userPassword);
 
     /**
      * 兑换会员：校验兑换码并标记已使用，更新用户会员信息（角色、过期时间、兑换码）
-     *
-     * @param user    当前登录用户
-     * @param vipCode 用户输入的兑换码
-     * @return 是否兑换成功
      */
     boolean exchangeVip(User user, String vipCode);
 
     /**
      * 获取当前登录用户
-     *
-     * @param request
-     * @return
      */
     User getLoginUser(HttpServletRequest request);
 
     /**
-     * 获得脱敏后的登录用户信息
-     *
-     * @param user
-     * @return
-     */
-    LoginUserVO getLoginUserVO(User user);
-
-    /**
-     * 获得脱敏后的用户信息
-     *
-     * @param user
-     * @return
-     */
-    UserVO getUserVO(User user);
-
-    /**
-     * 获得脱敏后的用户信息列表
-     *
-     * @param userList
-     * @return 脱敏后的用户列表
-     */
-    List<UserVO> getUserVOList(List<User> userList);
-
-    /**
      * 用户注销
-     *
-     * @param request
-     * @return
      */
     boolean userLogout(HttpServletRequest request);
 
     /**
-     * 获取查询条件
-     * @param userQueryRequest
-     * @return
+     * 分页查询用户
      */
-    QueryWrapper<User> getQueryWrapper(UserQueryRequest userQueryRequest);
-
-    Boolean removeById(Long id);
-
-    boolean updateById(User user);
+    Page<User> page(Page<User> userPage, UserQuery query);
 
     User getById(long id);
 
-    Page<User> page(Page<User> userPage, QueryWrapper<User> queryWrapper);
+    List<User> listByIds(Collection<Long> ids);
 
-    List<User> listByIds(Set<Long> userIdSet);
+    boolean saveUser(User user);
 
-    boolean saveUser(User userEntity);
+    boolean removeById(Long id);
+
+    boolean updateById(User user);
 }

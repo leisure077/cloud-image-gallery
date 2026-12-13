@@ -1,11 +1,11 @@
-package com.leisure.gallery.interfaces.dto.user;
+package com.leisure.gallery.domain.user.valueobject;
 
 import lombok.Data;
 
 import java.io.Serializable;
 
 /**
- * 会员兑换码（用于 VIP 会员兑换功能的码表条目）
+ * 会员兑换码（领域值对象）
  */
 @Data
 public class VipCode implements Serializable {

@@ -1,78 +1,66 @@
 package com.leisure.gallery.application.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.leisure.gallery.application.service.SpaceApplicationService;
+import com.leisure.gallery.application.service.UserApplicationService;
+import com.leisure.gallery.domain.space.entity.Space;
+import com.leisure.gallery.domain.space.entity.SpaceUser;
+import com.leisure.gallery.domain.space.repository.SpaceRepository;
+import com.leisure.gallery.domain.space.repository.SpaceUserRepository;
 import com.leisure.gallery.domain.space.service.SpaceDomainService;
+import com.leisure.gallery.domain.space.valueobject.SpaceLevelEnum;
+import com.leisure.gallery.domain.space.valueobject.SpaceQuery;
+import com.leisure.gallery.domain.space.valueobject.SpaceRoleEnum;
+import com.leisure.gallery.domain.space.valueobject.SpaceTypeEnum;
+import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
 import com.leisure.gallery.infrastructure.exception.ThrowUtils;
 import com.leisure.gallery.interfaces.dto.space.SpaceAddRequest;
 import com.leisure.gallery.interfaces.dto.space.SpaceQueryRequest;
-import com.leisure.gallery.domain.space.entity.Space;
-import com.leisure.gallery.domain.space.entity.SpaceUser;
-import com.leisure.gallery.domain.user.entity.User;
-import com.leisure.gallery.domain.space.valueobject.SpaceLevelEnum;
-import com.leisure.gallery.domain.space.valueobject.SpaceRoleEnum;
-import com.leisure.gallery.domain.space.valueobject.SpaceTypeEnum;
 import com.leisure.gallery.interfaces.vo.space.SpaceVO;
 import com.leisure.gallery.interfaces.vo.user.UserVO;
-import com.leisure.gallery.application.service.SpaceApplicationService;
-import com.leisure.gallery.infrastructure.mapper.SpaceMapper;
-import com.leisure.gallery.application.service.SpaceUserApplicationService;
-import com.leisure.gallery.application.service.UserApplicationService;
-import org.springframework.beans.BeanUtils;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.*;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * @author leisure
- * @description 针对表【space(空间)】的数据库操作Service实现
- * @createDate 2024-12-18 19:53:34
+ * 空间应用服务实现
  */
 @Service
-public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
-        implements SpaceApplicationService {
+public class SpaceApplicationServiceImpl implements SpaceApplicationService {
 
     @Resource
     private SpaceDomainService spaceDomainService;
 
     @Resource
+    private SpaceRepository spaceRepository;
+
+    @Resource
+    private SpaceUserRepository spaceUserRepository;
+
+    @Resource
     private UserApplicationService userApplicationService;
 
     @Resource
-    private SpaceUserApplicationService spaceUserApplicationService;
-
-    @Resource
     private TransactionTemplate transactionTemplate;
-    @Qualifier("spaceDomainService")
 
-    // 为了方便部署，注释掉分表
-//    @Resource
-//    @Lazy
-//    private DynamicShardingManager dynamicShardingManager;
-
-    /**
-     * 创建空间
-     *
-     * @param spaceAddRequest
-     * @param loginUser
-     * @return
-     */
     @Override
     public long addSpace(SpaceAddRequest spaceAddRequest, User loginUser) {
         // 1. 填充参数默认值
-        // 转换实体类和 DTO
         Space space = new Space();
-        BeanUtils.copyProperties(spaceAddRequest, space);
+        BeanUtil.copyProperties(spaceAddRequest, space);
         if (StrUtil.isBlank(space.getSpaceName())) {
             space.setSpaceName("默认空间");
         }
@@ -83,7 +71,7 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
             space.setSpaceType(SpaceTypeEnum.PRIVATE.getValue());
         }
         // 填充容量和大小
-        this.fillSpaceBySpaceLevel(space);
+        spaceDomainService.fillSpaceBySpaceLevel(space);
         // 2. 校验参数
         space.validSpace(true);
         // 3. 校验权限，非管理员只能创建普通级别的空间
@@ -97,14 +85,11 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
         synchronized (lock) {
             Long newSpaceId = transactionTemplate.execute(status -> {
                 // 判断是否已有空间
-                boolean exists = this.lambdaQuery()
-                        .eq(Space::getUserId, userId)
-                        .eq(Space::getSpaceType, space.getSpaceType())
-                        .exists();
+                boolean exists = spaceRepository.existsByUserIdAndType(userId, space.getSpaceType());
                 // 如果已有空间，就不能再创建
                 ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "每个用户每类空间只能创建一个");
                 // 创建
-                boolean result = this.save(space);
+                boolean result = spaceRepository.save(space);
                 ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "保存空间到数据库失败");
                 // 创建成功后，如果是团队空间，关联新增团队成员记录
                 if (SpaceTypeEnum.TEAM.getValue() == space.getSpaceType()) {
@@ -112,12 +97,9 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
                     spaceUser.setSpaceId(space.getId());
                     spaceUser.setUserId(userId);
                     spaceUser.setSpaceRole(SpaceRoleEnum.ADMIN.getValue());
-                    result = spaceUserApplicationService.save(spaceUser);
+                    result = spaceUserRepository.save(spaceUser);
                     ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建团队成员记录失败");
                 }
-//                // 创建分表（仅对团队空间生效）为方便部署，暂时不使用
-//                dynamicShardingManager.createSpacePictureTable(space);
-                // 返回新写入的数据 id
                 return space.getId();
             });
             return Optional.ofNullable(newSpaceId).orElse(-1L);
@@ -150,9 +132,7 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
                 .map(SpaceVO::objToVo)
                 .collect(Collectors.toList());
         // 1. 关联查询用户信息
-        // 1,2,3,4
         Set<Long> userIdSet = spaceList.stream().map(Space::getUserId).collect(Collectors.toSet());
-        // 1 => user1, 2 => user2
         Map<Long, List<User>> userIdUserListMap = userApplicationService.listByIds(userIdSet).stream()
                 .collect(Collectors.groupingBy(User::getId));
         // 2. 填充信息
@@ -169,8 +149,34 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
     }
 
     @Override
-    public QueryWrapper<Space> getQueryWrapper(SpaceQueryRequest spaceQueryRequest) {
-        return spaceDomainService.getQueryWrapper(spaceQueryRequest);
+    public Page<Space> pageSpaces(SpaceQueryRequest spaceQueryRequest) {
+        SpaceQuery query = new SpaceQuery();
+        if (spaceQueryRequest != null) {
+            BeanUtil.copyProperties(spaceQueryRequest, query);
+        }
+        long current = spaceQueryRequest == null ? 1 : spaceQueryRequest.getCurrent();
+        long size = spaceQueryRequest == null ? 10 : spaceQueryRequest.getPageSize();
+        return spaceRepository.page(new Page<>(current, size), query);
+    }
+
+    @Override
+    public Space getSpaceById(long id) {
+        return spaceRepository.getById(id);
+    }
+
+    @Override
+    public boolean updateSpace(Space space) {
+        return spaceRepository.updateById(space);
+    }
+
+    @Override
+    public boolean removeSpaceById(long id) {
+        return spaceRepository.removeById(id);
+    }
+
+    @Override
+    public List<Space> listSpacesByIds(Collection<Long> ids) {
+        return spaceRepository.listByIds(ids);
     }
 
     @Override
@@ -183,5 +189,3 @@ public class SpaceApplicationServiceImpl extends ServiceImpl<SpaceMapper, Space>
         spaceDomainService.checkSpaceAuth(loginUser, space);
     }
 }
-
-

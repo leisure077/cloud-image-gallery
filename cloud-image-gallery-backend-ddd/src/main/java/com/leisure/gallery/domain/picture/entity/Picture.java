@@ -2,7 +2,6 @@ package com.leisure.gallery.domain.picture.entity;
 
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.annotation.*;
 
 import java.io.Serializable;
 import java.util.Date;
@@ -12,17 +11,13 @@ import com.leisure.gallery.infrastructure.exception.ThrowUtils;
 import lombok.Data;
 
 /**
- * 图片
- *
- * @TableName picture
+ * 图片（领域实体，不携带任何持久化框架注解）
  */
-@TableName(value = "picture")
 @Data
 public class Picture implements Serializable {
     /**
      * id
      */
-    @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
     /**
@@ -133,10 +128,8 @@ public class Picture implements Serializable {
     /**
      * 是否删除
      */
-    @TableLogic
     private Integer isDelete;
 
-    @TableField(exist = false)
     private static final long serialVersionUID = 1L;
 
     public void validPicture() {

@@ -1,7 +1,6 @@
 package com.leisure.gallery.domain.user.entity;
 
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.annotation.*;
 
 import java.io.Serializable;
 import java.util.Date;
@@ -12,17 +11,13 @@ import com.leisure.gallery.infrastructure.exception.ErrorCode;
 import lombok.Data;
 
 /**
- * 用户
- *
- * @TableName user
+ * 用户（领域实体，不携带任何持久化框架注解）
  */
-@TableName(value = "user")
 @Data
 public class User implements Serializable {
     /**
      * id
      */
-    @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
     /**
@@ -83,10 +78,8 @@ public class User implements Serializable {
     /**
      * 是否删除
      */
-    @TableLogic
     private Integer isDelete;
 
-    @TableField(exist = false)
     private static final long serialVersionUID = 1L;
 
     /**

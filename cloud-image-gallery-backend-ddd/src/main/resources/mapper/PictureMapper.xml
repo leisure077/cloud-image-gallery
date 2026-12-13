@@ -4,7 +4,7 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.leisure.gallery.infrastructure.mapper.PictureMapper">
 
-    <resultMap id="BaseResultMap" type="com.leisure.gallery.domain.picture.entity.Picture">
+    <resultMap id="BaseResultMap" type="com.leisure.gallery.infrastructure.persistence.dataobject.PictureDO">
             <id property="id" column="id" jdbcType="BIGINT"/>
             <result property="url" column="url" jdbcType="VARCHAR"/>
             <result property="thumbnailUrl" column="thumbnailUrl" jdbcType="VARCHAR"/>

@@ -70,7 +70,7 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
                 return false;
             }
             // 校验用户是否有编辑当前图片的权限
-            Picture picture = pictureApplicationService.getById(pictureId);
+            Picture picture = pictureApplicationService.getPictureById(Long.parseLong(pictureId));
             if (ObjUtil.isEmpty(picture)) {
                 log.error("图片不存在，拒绝握手");
                 return false;
@@ -78,7 +78,7 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
             Long spaceId = picture.getSpaceId();
             Space space = null;
             if (spaceId != null) {
-                space = spaceApplicationService.getById(spaceId);
+                space = spaceApplicationService.getSpaceById(spaceId);
                 if (ObjUtil.isEmpty(space)) {
                     log.error("图片所在空间不存在，拒绝握手");
                     return false;

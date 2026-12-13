@@ -1,43 +1,52 @@
 package com.leisure.gallery.application.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.leisure.gallery.application.service.PictureApplicationService;
+import com.leisure.gallery.application.service.UserApplicationService;
+import com.leisure.gallery.domain.picture.entity.Picture;
+import com.leisure.gallery.domain.picture.repository.PictureRepository;
 import com.leisure.gallery.domain.picture.service.PictureDomainService;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchEditCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureBatchFetchCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureQuery;
+import com.leisure.gallery.domain.picture.valueobject.PictureReviewCommand;
+import com.leisure.gallery.domain.picture.valueobject.PictureUploadCommand;
+import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.infrastructure.api.aliyunai.model.CreateOutPaintingTaskResponse;
 import com.leisure.gallery.infrastructure.exception.BusinessException;
 import com.leisure.gallery.infrastructure.exception.ErrorCode;
-import com.leisure.gallery.interfaces.dto.picture.*;
-import com.leisure.gallery.infrastructure.mapper.PictureMapper;
-import com.leisure.gallery.domain.picture.entity.Picture;
-import com.leisure.gallery.domain.user.entity.User;
+import com.leisure.gallery.interfaces.dto.picture.CreatePictureOutPaintingTaskRequest;
+import com.leisure.gallery.interfaces.dto.picture.PictureEditByBatchRequest;
+import com.leisure.gallery.interfaces.dto.picture.PictureQueryRequest;
+import com.leisure.gallery.interfaces.dto.picture.PictureReviewRequest;
+import com.leisure.gallery.interfaces.dto.picture.PictureUploadByBatchRequest;
+import com.leisure.gallery.interfaces.dto.picture.PictureUploadRequest;
 import com.leisure.gallery.interfaces.vo.picture.PictureVO;
-import com.leisure.gallery.application.service.PictureApplicationService;
-import com.leisure.gallery.application.service.UserApplicationService;
 import com.leisure.gallery.interfaces.vo.user.UserVO;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
-import java.util.*;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * @author leisure
- * @description 针对表【picture(图片)】的数据库操作Service实现
- * @createDate 2024-12-11 20:45:51
+ * 图片应用服务实现：负责 DTO/VO 与领域对象的转换，以及用例编排
  */
 @Slf4j
 @Service
-public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Picture>
-        implements PictureApplicationService {
+public class PictureApplicationServiceImpl implements PictureApplicationService {
 
     @Resource
     private PictureDomainService pictureDomainService;
+
+    @Resource
+    private PictureRepository pictureRepository;
 
     @Resource
     private UserApplicationService userApplicationService;
@@ -52,7 +61,12 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
 
     @Override
     public PictureVO uploadPicture(Object inputSource, PictureUploadRequest pictureUploadRequest, User loginUser) {
-        return pictureDomainService.uploadPicture(inputSource, pictureUploadRequest, loginUser);
+        PictureUploadCommand command = new PictureUploadCommand();
+        if (pictureUploadRequest != null) {
+            BeanUtil.copyProperties(pictureUploadRequest, command);
+        }
+        Picture picture = pictureDomainService.uploadPicture(inputSource, command, loginUser);
+        return PictureVO.objToVo(picture);
     }
 
     @Override
@@ -69,9 +83,6 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
         return pictureVO;
     }
 
-    /**
-     * 分页获取图片封装
-     */
     @Override
     public Page<PictureVO> getPictureVOPage(Page<Picture> picturePage, HttpServletRequest request) {
         List<Picture> pictureList = picturePage.getRecords();
@@ -84,9 +95,7 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
                 .map(PictureVO::objToVo)
                 .collect(Collectors.toList());
         // 1. 关联查询用户信息
-        // 1,2,3,4
         Set<Long> userIdSet = pictureList.stream().map(Picture::getUserId).collect(Collectors.toSet());
-        // 1 => user1, 2 => user2
         Map<Long, List<User>> userIdUserListMap = userApplicationService.listByIds(userIdSet).stream()
                 .collect(Collectors.groupingBy(User::getId));
         // 2. 填充信息
@@ -103,21 +112,33 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
     }
 
     @Override
-    public QueryWrapper<Picture> getQueryWrapper(PictureQueryRequest pictureQueryRequest) {
-        return pictureDomainService.getQueryWrapper(pictureQueryRequest);
+    public Page<Picture> pagePictures(PictureQueryRequest pictureQueryRequest) {
+        PictureQuery query = new PictureQuery();
+        if (pictureQueryRequest != null) {
+            BeanUtil.copyProperties(pictureQueryRequest, query);
+        }
+        long current = pictureQueryRequest == null ? 1 : pictureQueryRequest.getCurrent();
+        long size = pictureQueryRequest == null ? 10 : pictureQueryRequest.getPageSize();
+        return pictureRepository.page(new Page<>(current, size), query);
+    }
+
+    @Override
+    public Picture getPictureById(long id) {
+        return pictureRepository.getById(id);
+    }
+
+    @Override
+    public boolean updatePicture(Picture picture) {
+        return pictureRepository.updateById(picture);
     }
 
     @Override
     public void doPictureReview(PictureReviewRequest pictureReviewRequest, User loginUser) {
-        pictureDomainService.doPictureReview(pictureReviewRequest, loginUser);
+        PictureReviewCommand command = new PictureReviewCommand();
+        BeanUtil.copyProperties(pictureReviewRequest, command);
+        pictureDomainService.doPictureReview(command, loginUser);
     }
 
-    /**
-     * 填充审核参数
-     *
-     * @param picture
-     * @param loginUser
-     */
     @Override
     public void fillReviewParams(Picture picture, User loginUser) {
         pictureDomainService.fillReviewParams(picture, loginUser);
@@ -125,10 +146,11 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
 
     @Override
     public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser) {
-        return pictureDomainService.uploadPictureByBatch(pictureUploadByBatchRequest, loginUser);
+        PictureBatchFetchCommand command = new PictureBatchFetchCommand();
+        BeanUtil.copyProperties(pictureUploadByBatchRequest, command);
+        return pictureDomainService.uploadPictureByBatch(command, loginUser);
     }
 
-    @Async
     @Override
     public void clearPictureFile(Picture oldPicture) {
         pictureDomainService.clearPictureFile(oldPicture);
@@ -151,16 +173,23 @@ public class PictureApplicationServiceImpl extends ServiceImpl<PictureMapper, Pi
 
     @Override
     public List<PictureVO> searchPictureByColor(Long spaceId, String picColor, User loginUser) {
-        return pictureDomainService.searchPictureByColor(spaceId, picColor, loginUser);
+        return pictureDomainService.searchPictureByColor(spaceId, picColor, loginUser).stream()
+                .map(PictureVO::objToVo)
+                .collect(Collectors.toList());
     }
 
     @Override
     public void editPictureByBatch(PictureEditByBatchRequest pictureEditByBatchRequest, User loginUser) {
-        pictureDomainService.editPictureByBatch(pictureEditByBatchRequest, loginUser);
+        PictureBatchEditCommand command = new PictureBatchEditCommand();
+        BeanUtil.copyProperties(pictureEditByBatchRequest, command);
+        pictureDomainService.editPictureByBatch(command, loginUser);
     }
 
     @Override
-    public CreateOutPaintingTaskResponse createPictureOutPaintingTask(CreatePictureOutPaintingTaskRequest createPictureOutPaintingTaskRequest, User loginUser) {
-        return pictureDomainService.createPictureOutPaintingTask(createPictureOutPaintingTaskRequest, loginUser);
+    public CreateOutPaintingTaskResponse createPictureOutPaintingTask(CreatePictureOutPaintingTaskRequest request, User loginUser) {
+        if (request == null || request.getPictureId() == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        return pictureDomainService.createPictureOutPaintingTask(request.getPictureId(), request.getParameters(), loginUser);
     }
 }

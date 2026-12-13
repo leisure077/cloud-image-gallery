@@ -62,12 +62,12 @@ public class SpaceController {
         User loginUser = userApplicationService.getLoginUser(request);
         Long id = deleteRequest.getId();
         // 判断是否存在
-        Space oldSpace = spaceApplicationService.getById(id);
+        Space oldSpace = spaceApplicationService.getSpaceById(id);
         ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
         // 仅本人或者管理员可删除
         spaceApplicationService.checkSpaceAuth(loginUser, oldSpace);
         // 操作数据库
-        boolean result = spaceApplicationService.removeById(id);
+        boolean result = spaceApplicationService.removeSpaceById(id);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }
@@ -94,10 +94,10 @@ public class SpaceController {
         space.validSpace(false);
         // 判断是否存在
         long id = spaceUpdateRequest.getId();
-        Space oldSpace = spaceApplicationService.getById(id);
+        Space oldSpace = spaceApplicationService.getSpaceById(id);
         ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
         // 操作数据库
-        boolean result = spaceApplicationService.updateById(space);
+        boolean result = spaceApplicationService.updateSpace(space);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }
@@ -110,7 +110,7 @@ public class SpaceController {
     public BaseResponse<Space> getSpaceById(long id, HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        Space space = spaceApplicationService.getById(id);
+        Space space = spaceApplicationService.getSpaceById(id);
         ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR);
         // 获取封装类
         return ResultUtils.success(space);
@@ -123,7 +123,7 @@ public class SpaceController {
     public BaseResponse<SpaceVO> getSpaceVOById(long id, HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        Space space = spaceApplicationService.getById(id);
+        Space space = spaceApplicationService.getSpaceById(id);
         ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR);
         SpaceVO spaceVO = spaceApplicationService.getSpaceVO(space, request);
         User loginUser = userApplicationService.getLoginUser(request);
@@ -142,8 +142,7 @@ public class SpaceController {
         long current = spaceQueryRequest.getCurrent();
         long size = spaceQueryRequest.getPageSize();
         // 查询数据库
-        Page<Space> spacePage = spaceApplicationService.page(new Page<>(current, size),
-                spaceApplicationService.getQueryWrapper(spaceQueryRequest));
+        Page<Space> spacePage = spaceApplicationService.pageSpaces(spaceQueryRequest);
         return ResultUtils.success(spacePage);
     }
 
@@ -158,8 +157,7 @@ public class SpaceController {
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        Page<Space> spacePage = spaceApplicationService.page(new Page<>(current, size),
-                spaceApplicationService.getQueryWrapper(spaceQueryRequest));
+        Page<Space> spacePage = spaceApplicationService.pageSpaces(spaceQueryRequest);
         // 获取封装类
         return ResultUtils.success(spaceApplicationService.getSpaceVOPage(spacePage, request));
     }
@@ -183,12 +181,12 @@ public class SpaceController {
         User loginUser = userApplicationService.getLoginUser(request);
         // 判断是否存在
         long id = spaceEditRequest.getId();
-        Space oldSpace = spaceApplicationService.getById(id);
+        Space oldSpace = spaceApplicationService.getSpaceById(id);
         ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
         // 仅本人或管理员可编辑
         spaceApplicationService.checkSpaceAuth(loginUser, oldSpace);
         // 操作数据库
-        boolean result = spaceApplicationService.updateById(space);
+        boolean result = spaceApplicationService.updateSpace(space);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }

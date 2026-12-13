@@ -1,70 +1,41 @@
 package com.leisure.gallery.application.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.leisure.gallery.domain.space.entity.Space;
+import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.interfaces.dto.space.SpaceAddRequest;
 import com.leisure.gallery.interfaces.dto.space.SpaceQueryRequest;
-import com.leisure.gallery.domain.space.entity.Space;
-import com.baomidou.mybatisplus.extension.service.IService;
-import com.leisure.gallery.domain.user.entity.User;
 import com.leisure.gallery.interfaces.vo.space.SpaceVO;
 
 import javax.servlet.http.HttpServletRequest;
+import java.util.Collection;
+import java.util.List;
 
 /**
- * @author leisure
- * @description 针对表【space(空间)】的数据库操作Service
- * @createDate 2024-12-18 19:53:34
+ * 空间应用服务
  */
-public interface SpaceApplicationService extends IService<Space> {
+public interface SpaceApplicationService {
 
-    /**
-     * 创建空间
-     *
-     * @param spaceAddRequest
-     * @param loginUser
-     * @return
-     */
     long addSpace(SpaceAddRequest spaceAddRequest, User loginUser);
 
-    /**
-     * 获取空间包装类（单条）
-     *
-     * @param space
-     * @param request
-     * @return
-     */
     SpaceVO getSpaceVO(Space space, HttpServletRequest request);
 
-    /**
-     * 获取空间包装类（分页）
-     *
-     * @param spacePage
-     * @param request
-     * @return
-     */
     Page<SpaceVO> getSpaceVOPage(Page<Space> spacePage, HttpServletRequest request);
 
     /**
-     * 获取查询对象
-     *
-     * @param spaceQueryRequest
-     * @return
+     * 分页查询空间
      */
-    QueryWrapper<Space> getQueryWrapper(SpaceQueryRequest spaceQueryRequest);
+    Page<Space> pageSpaces(SpaceQueryRequest spaceQueryRequest);
 
-    /**
-     * 根据空间级别填充空间对象
-     *
-     * @param space
-     */
+    Space getSpaceById(long id);
+
+    boolean updateSpace(Space space);
+
+    boolean removeSpaceById(long id);
+
+    List<Space> listSpacesByIds(Collection<Long> ids);
+
     void fillSpaceBySpaceLevel(Space space);
 
-    /**
-     * 校验空间权限
-     *
-     * @param loginUser
-     * @param space
-     */
     void checkSpaceAuth(User loginUser, Space space);
 }

@@ -65,10 +65,10 @@ public class SpaceUserController {
         }
         long id = deleteRequest.getId();
         // 判断是否存在
-        SpaceUser oldSpaceUser = spaceUserApplicationService.getById(id);
+        SpaceUser oldSpaceUser = spaceUserApplicationService.getSpaceUserById(id);
         ThrowUtils.throwIf(oldSpaceUser == null, ErrorCode.NOT_FOUND_ERROR);
         // 操作数据库
-        boolean result = spaceUserApplicationService.removeById(id);
+        boolean result = spaceUserApplicationService.removeSpaceUserById(id);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }
@@ -85,7 +85,7 @@ public class SpaceUserController {
         Long userId = spaceUserQueryRequest.getUserId();
         ThrowUtils.throwIf(ObjectUtil.hasEmpty(spaceId, userId), ErrorCode.PARAMS_ERROR);
         // 查询数据库
-        SpaceUser spaceUser = spaceUserApplicationService.getOne(spaceUserApplicationService.getQueryWrapper(spaceUserQueryRequest));
+        SpaceUser spaceUser = spaceUserApplicationService.getOneSpaceUser(spaceUserQueryRequest);
         ThrowUtils.throwIf(spaceUser == null, ErrorCode.NOT_FOUND_ERROR);
         return ResultUtils.success(spaceUser);
     }
@@ -98,9 +98,7 @@ public class SpaceUserController {
     public BaseResponse<List<SpaceUserVO>> listSpaceUser(@RequestBody SpaceUserQueryRequest spaceUserQueryRequest,
                                                          HttpServletRequest request) {
         ThrowUtils.throwIf(spaceUserQueryRequest == null, ErrorCode.PARAMS_ERROR);
-        List<SpaceUser> spaceUserList = spaceUserApplicationService.list(
-                spaceUserApplicationService.getQueryWrapper(spaceUserQueryRequest)
-        );
+        List<SpaceUser> spaceUserList = spaceUserApplicationService.listSpaceUsers(spaceUserQueryRequest);
         return ResultUtils.success(spaceUserApplicationService.getSpaceUserVOList(spaceUserList));
     }
 
@@ -120,10 +118,10 @@ public class SpaceUserController {
         spaceUserApplicationService.validSpaceUser(spaceUser, false);
         // 判断是否存在
         long id = spaceUserEditRequest.getId();
-        SpaceUser oldSpaceUser = spaceUserApplicationService.getById(id);
+        SpaceUser oldSpaceUser = spaceUserApplicationService.getSpaceUserById(id);
         ThrowUtils.throwIf(oldSpaceUser == null, ErrorCode.NOT_FOUND_ERROR);
         // 操作数据库
-        boolean result = spaceUserApplicationService.updateById(spaceUser);
+        boolean result = spaceUserApplicationService.updateSpaceUser(spaceUser);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }
@@ -136,9 +134,7 @@ public class SpaceUserController {
         User loginUser = userApplicationService.getLoginUser(request);
         SpaceUserQueryRequest spaceUserQueryRequest = new SpaceUserQueryRequest();
         spaceUserQueryRequest.setUserId(loginUser.getId());
-        List<SpaceUser> spaceUserList = spaceUserApplicationService.list(
-                spaceUserApplicationService.getQueryWrapper(spaceUserQueryRequest)
-        );
+        List<SpaceUser> spaceUserList = spaceUserApplicationService.listSpaceUsers(spaceUserQueryRequest);
         return ResultUtils.success(spaceUserApplicationService.getSpaceUserVOList(spaceUserList));
     }
 }
