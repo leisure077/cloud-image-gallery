@@ -6,7 +6,6 @@ import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.leisure.gallery.api.aliyunai.AliYunAiApi;
@@ -23,6 +22,7 @@ import com.leisure.gallery.manager.upload.FilePictureUpload;
 import com.leisure.gallery.manager.upload.PictureUploadTemplate;
 import com.leisure.gallery.manager.upload.UrlPictureUpload;
 import com.leisure.gallery.mapper.PictureMapper;
+import com.leisure.gallery.mapper.SpaceMapper;
 import com.leisure.gallery.model.dto.file.UploadPictureResult;
 import com.leisure.gallery.model.dto.picture.*;
 import com.leisure.gallery.model.entity.Picture;
@@ -72,6 +72,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     private SpaceService spaceService;
 
     @Resource
+    private SpaceMapper spaceMapper;
+
+    @Resource
     private FilePictureUpload filePictureUpload;
 
     @Resource
@@ -108,6 +111,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public PictureVO uploadPicture(Object inputSource, PictureUploadRequest pictureUploadRequest, User loginUser) {
         // 校验参数
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
@@ -201,40 +205,24 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             picture.setId(pictureId);
             picture.setEditTime(new Date());
         }
-        // 开启事务
-        Long finalSpaceId = spaceId;
-        Picture finalOldPicture = oldPicture;
         try {
-            transactionTemplate.execute(status -> {
-                // 插入数据
-                boolean result = this.saveOrUpdate(picture);
-                ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
-                if (finalSpaceId != null) {
-                    // 更新空间的使用额度：新增时占用新图大小、条数 +1；重传时按差额调整，条数不变
-                    long deltaSize = picture.getPicSize();
-                    long deltaCount = 1;
-                    if (finalOldPicture != null) {
-                        deltaSize = picture.getPicSize() - (finalOldPicture.getPicSize() == null ? 0L : finalOldPicture.getPicSize());
-                        deltaCount = 0;
-                    }
-                    // 原子条件更新，数据库层保证并发下不会超卖
-                    LambdaUpdateChainWrapper<Space> updateWrapper = spaceService.lambdaUpdate()
-                            .eq(Space::getId, finalSpaceId)
-                            .setSql("totalSize = totalSize + " + deltaSize)
-                            .setSql("totalCount = totalCount + " + deltaCount);
-                    if (deltaSize > 0) {
-                        updateWrapper.apply("totalSize + {0} <= maxSize", deltaSize);
-                    }
-                    if (deltaCount > 0) {
-                        updateWrapper.apply("totalCount + {0} <= maxCount", deltaCount);
-                    }
-                    boolean update = updateWrapper.update();
-                    ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "空间额度不足");
+            // 1. 额度预留：CAS 条件更新，剩余额度不足时影响行数为 0，直接抛异常
+            if (spaceId != null) {
+                // 新增时占用新图大小、条数 +1；重传时按差额调整，条数不变
+                long deltaSize = picture.getPicSize();
+                long deltaCount = 1;
+                if (oldPicture != null) {
+                    deltaSize = picture.getPicSize() - (oldPicture.getPicSize() == null ? 0L : oldPicture.getPicSize());
+                    deltaCount = 0;
                 }
-                return picture;
-            });
+                int reserved = spaceMapper.reserveQuota(spaceId, deltaSize, deltaCount);
+                ThrowUtils.throwIf(reserved <= 0, ErrorCode.OPERATION_ERROR, "空间额度不足");
+            }
+            // 2. 图片信息入库：与额度预留处于同一个本地事务，任一步失败都会整体回滚，预留的额度自动恢复
+            boolean result = this.saveOrUpdate(picture);
+            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败，数据库操作失败");
         } catch (RuntimeException e) {
-            // 事务回滚后清理已上传到对象存储的文件，避免额度不足时产生孤儿文件
+            // 事务回滚后额度已自动恢复，这里只需清理已上传到对象存储的文件，避免产生孤儿文件
             this.clearUploadedFile(uploadPictureResult);
             throw e;
         }
