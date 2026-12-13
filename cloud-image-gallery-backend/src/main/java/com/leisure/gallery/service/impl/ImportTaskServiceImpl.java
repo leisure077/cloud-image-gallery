@@ -25,10 +25,13 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashSet;
@@ -60,6 +63,13 @@ public class ImportTaskServiceImpl extends ServiceImpl<ImportTaskMapper, ImportT
      * 错误信息落库时的最大长度
      */
     private static final int MAX_ERROR_MESSAGE_LENGTH = 1000;
+
+    /**
+     * RUNNING 任务超时阈值（分钟），超过该时间未更新视为执行卡死
+     */
+    private static final long RUNNING_TIMEOUT_MINUTES = 30L;
+
+    private static final String STARTUP_INTERRUPT_MESSAGE = "服务重启，任务中断";
 
     @Resource
     private PictureService pictureService;
@@ -142,6 +152,43 @@ public class ImportTaskServiceImpl extends ServiceImpl<ImportTaskMapper, ImportT
     }
 
     /**
+     * 启动兜底：服务重启后内存中的执行现场已丢失，把遗留的 RUNNING 任务统一置为 FAILED，
+     * 避免任务永久卡在执行中
+     */
+    @PostConstruct
+    public void recoverInterruptedTasks() {
+        try {
+            List<ImportTask> runningTasks = baseMapper.selectRunningTasks();
+            if (CollUtil.isEmpty(runningTasks)) {
+                return;
+            }
+            for (ImportTask task : runningTasks) {
+                finishTask(task.getId(), ImportTaskStatusEnum.FAILED, STARTUP_INTERRUPT_MESSAGE);
+            }
+            log.warn("启动兜底完成，{} 个中断的导入任务已置为失败", runningTasks.size());
+        } catch (Exception e) {
+            // 兜底失败不能阻断服务启动，交由超时回收继续处理
+            log.error("启动兜底处理中断任务失败", e);
+        }
+    }
+
+    /**
+     * 超时回收：每分钟扫描一次，把 RUNNING 超过 30 分钟未更新的任务置为 FAILED
+     */
+    @Scheduled(fixedDelay = 60_000)
+    public void recycleTimeoutTasks() {
+        LocalDateTime threshold = LocalDateTime.now().minusMinutes(RUNNING_TIMEOUT_MINUTES);
+        try {
+            int count = baseMapper.timeoutRunningTasks(threshold);
+            if (count > 0) {
+                log.warn("超时回收完成，{} 个 RUNNING 任务已置为失败", count);
+            }
+        } catch (Exception e) {
+            log.error("超时回收 RUNNING 任务失败", e);
+        }
+    }
+
+    /**
      * 异步执行任务：解析图片地址 -> 逐张上传 -> 更新进度
      */
     private void executeTask(Long taskId, ImportTaskSubmitRequest request, User loginUser) {
@@ -156,16 +203,18 @@ public class ImportTaskServiceImpl extends ServiceImpl<ImportTaskMapper, ImportT
             log.warn("导入任务状态不是待执行，跳过，taskId = {}", taskId);
             return;
         }
+        ImportTaskStatusEnum status = ImportTaskStatusEnum.FAILED;
+        String errorMessage = null;
+        int successCount = 0;
+        int failCount = 0;
         try {
             List<String> fileUrls = resolveFileUrls(request);
             if (fileUrls.isEmpty()) {
-                finishTask(taskId, ImportTaskStatusEnum.FAILED, "未解析到可导入的图片链接");
+                errorMessage = "未解析到可导入的图片链接";
                 return;
             }
             // 以实际解析到的数量为准，方便前端计算进度百分比
             updateTotalCount(taskId, fileUrls.size());
-            int successCount = 0;
-            int failCount = 0;
             String lastError = null;
             String namePrefix = request.getNamePrefix();
             for (int i = 0; i < fileUrls.size(); i++) {
@@ -183,7 +232,6 @@ public class ImportTaskServiceImpl extends ServiceImpl<ImportTaskMapper, ImportT
                 }
                 updateProgress(taskId, successCount, failCount);
             }
-            ImportTaskStatusEnum status;
             if (successCount == 0) {
                 status = ImportTaskStatusEnum.FAILED;
             } else if (failCount > 0) {
@@ -191,19 +239,25 @@ public class ImportTaskServiceImpl extends ServiceImpl<ImportTaskMapper, ImportT
             } else {
                 status = ImportTaskStatusEnum.SUCCESS;
             }
-            String errorMessage = null;
             if (failCount > 0) {
                 errorMessage = failCount + " 张图片导入失败";
                 if (StrUtil.isNotBlank(lastError)) {
                     errorMessage += "：" + lastError;
                 }
             }
-            finishTask(taskId, status, errorMessage);
-            log.info("导入任务执行完成，taskId = {}, status = {}, success = {}, fail = {}",
-                    taskId, status.getValue(), successCount, failCount);
         } catch (Exception e) {
             log.error("导入任务执行失败，taskId = {}", taskId, e);
-            finishTask(taskId, ImportTaskStatusEnum.FAILED, "任务执行失败：" + e.getMessage());
+            status = ImportTaskStatusEnum.FAILED;
+            errorMessage = "任务执行失败：" + e.getMessage();
+        } finally {
+            // 无论成功还是异常都必须写入终态，保证任务不会永久停留在 RUNNING
+            try {
+                finishTask(taskId, status, errorMessage);
+                log.info("导入任务执行结束，taskId = {}, status = {}, success = {}, fail = {}",
+                        taskId, status.getValue(), successCount, failCount);
+            } catch (Exception e) {
+                log.error("导入任务终态更新失败，taskId = {}", taskId, e);
+            }
         }
     }
 
